@@ -1,0 +1,178 @@
+package com.cryptarabia.dashboard.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.cryptarabia.dashboard.DashboardState
+import com.cryptarabia.dashboard.core.model.ManagedPage
+import com.cryptarabia.dashboard.data.Settings
+
+@Composable
+fun SettingsScreen(
+    state: DashboardState,
+    onLoadPages: (String) -> Unit,
+    onSelectPage: (ManagedPage) -> Unit,
+    onManual: (String, String) -> Unit,
+    onUpdate: ((Settings) -> Settings) -> Unit,
+    onDisconnect: () -> Unit,
+) {
+    val s = state.settings
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(if (s.isConfigured) "Réglages" else "Connecter votre Page", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+
+        if (s.isConfigured) {
+            SectionCard("Page connectée") {
+                Text(state.page?.name ?: s.pageName.ifBlank { s.pageId }, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                Text("ID ${s.pageId}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(onClick = onDisconnect) { Text("Déconnecter / changer de Page") }
+            }
+        } else {
+            ConnectCard(state, onLoadPages, onSelectPage, onManual)
+        }
+
+        SectionCard("Rafraîchissement en direct", subtitle = "Abonnés et vues des vidéos récentes à chaque cycle ; statistiques complètes toutes les 5 min") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(30 to "30 s", 60 to "1 min", 120 to "2 min", 300 to "5 min").forEach { (sec, label) ->
+                    FilterChip(selected = s.refreshSeconds == sec, onClick = { onUpdate { it.copy(refreshSeconds = sec) } }, label = { Text(label) })
+                }
+            }
+            Text(
+                "Facebook calcule certaines statistiques (rétention, démographie) avec un délai de quelques minutes à quelques heures : le « direct » porte surtout sur les vues et les abonnés.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+
+        SectionCard("Alertes en arrière-plan", subtitle = "Vérification toutes les 15 min, même application fermée") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Notifications (vidéo virale, cap d'abonnés)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                Switch(checked = s.notifications, onCheckedChange = { v -> onUpdate { it.copy(notifications = v) } })
+            }
+            Spacer(Modifier.height(8.dp))
+            Text("Seuil « vidéo qui décolle » (× votre rythme habituel)", style = MaterialTheme.typography.bodySmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(2.0, 3.0, 5.0).forEach { m ->
+                    FilterChip(selected = s.viralMultiplier == m, onClick = { onUpdate { it.copy(viralMultiplier = m) } }, label = { Text("${m.toInt()}×") })
+                }
+            }
+        }
+
+        SectionCard("Avancé") {
+            var version by remember(s.apiVersion) { mutableStateOf(s.apiVersion) }
+            OutlinedTextField(version, { version = it }, label = { Text("Version de l'API Graph") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            TextButton(onClick = { onUpdate { it.copy(apiVersion = version.trim()) } }, enabled = version.trim() != s.apiVersion && version.matches(Regex("v\\d+\\.\\d+"))) {
+                Text("Appliquer")
+            }
+            Text(
+                "Les noms de métriques sont détectés automatiquement : si Meta en retire une, l'application bascule sur son remplaçant.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun ConnectCard(
+    state: DashboardState,
+    onLoadPages: (String) -> Unit,
+    onSelectPage: (ManagedPage) -> Unit,
+    onManual: (String, String) -> Unit,
+) {
+    var token by rememberSaveable { mutableStateOf("") }
+    var manual by rememberSaveable { mutableStateOf(false) }
+    var pageId by rememberSaveable { mutableStateOf("") }
+    var pageToken by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(state.settings.userToken) { if (token.isBlank()) token = state.settings.userToken }
+
+    SectionCard("1. Obtenir un jeton d'accès") {
+        Text(
+            """
+            1. Sur developers.facebook.com, créez une app (type « Business ») avec le compte qui administre la Page.
+            2. Ouvrez l'Explorateur de l'API Graph, choisissez votre app, puis « Jeton d'utilisateur ».
+            3. Cochez : pages_show_list, pages_read_engagement, read_insights, pages_read_user_content.
+            4. Générez le jeton, puis dans l'outil de débogage des jetons cliquez « Prolonger le jeton d'accès » (60 jours). Les jetons de Page obtenus à partir d'un jeton prolongé n'expirent pas.
+            5. Collez-le ci-dessous.
+            """.trimIndent(),
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+    SectionCard("2. Choisir la Page") {
+        if (state.error != null) Text(state.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        if (!manual) {
+            OutlinedTextField(
+                token, { token = it }, label = { Text("Jeton d'utilisateur") }, singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Button(onClick = { onLoadPages(token) }, enabled = token.length > 20 && !state.pagesLoading) { Text("Charger mes Pages") }
+                if (state.pagesLoading) { Spacer(Modifier.width(12.dp)); CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) }
+            }
+            state.managedPages.forEach { p ->
+                Row(Modifier.fillMaxWidth().clickable { onSelectPage(p) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    AsyncImage(p.pictureUrl, null, Modifier.size(36.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant), contentScale = ContentScale.Crop)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(p.name, style = MaterialTheme.typography.bodyLarge)
+                        Text("ID ${p.id}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Text("Choisir", color = MaterialTheme.colorScheme.primary)
+                }
+            }
+            TextButton(onClick = { manual = true }) { Text("J'ai déjà un ID de Page et un jeton de Page") }
+        } else {
+            OutlinedTextField(pageId, { pageId = it }, label = { Text("ID de la Page") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(
+                pageToken, { pageToken = it }, label = { Text("Jeton de Page") }, singleLine = true,
+                visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = { onManual(pageId, pageToken) }, enabled = pageId.isNotBlank() && pageToken.length > 20) { Text("Connecter") }
+            TextButton(onClick = { manual = false }) { Text("Utiliser un jeton d'utilisateur") }
+        }
+        Text(
+            "Le jeton reste sur ce téléphone (stockage privé de l'app, exclu des sauvegardes) et n'est envoyé qu'à graph.facebook.com.",
+            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp),
+        )
+    }
+}

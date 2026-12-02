@@ -1,0 +1,63 @@
+name: Cryptarabia Dashboard APK
+
+on:
+  push:
+    paths:
+      - "cryptarabia-dashboard/**"
+      - ".github/workflows/cryptarabia-dashboard.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    working-directory: cryptarabia-dashboard
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Test and build APK
+        run: |
+          set -o pipefail
+          chmod +x gradlew
+          ./gradlew --no-daemon :core:test :app:assembleRelease 2>&1 | tee build.log
+
+      - name: Report compiler errors as annotations
+        if: failure()
+        run: |
+          grep -E '^e: file://' build.log | head -40 | while IFS= read -r line; do
+            f=$(echo "$line" | sed -E 's#^e: file://[^ ]*/cryptarabia-dashboard/([^:]+):([0-9]+):([0-9]+) (.*)#cryptarabia-dashboard/\1#')
+            l=$(echo "$line" | sed -E 's#^e: file://[^:]+:([0-9]+):.*#\1#')
+            m=$(echo "$line" | sed -E 's#^e: file://[^ ]+:[0-9]+:[0-9]+ ##')
+            echo "::error file=$f,line=$l::$m"
+          done
+          grep -E 'FAILED|What went wrong' -A4 build.log | head -40 | while IFS= read -r line; do echo "::warning::$line"; done
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/release/app-release.apk Cryptarabia-Live.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Cryptarabia-Live-apk
+          path: cryptarabia-dashboard/Cryptarabia-Live.apk
+
+      - name: Publish to the "dashboard-latest" pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete dashboard-latest --yes --cleanup-tag || true
+          gh release create dashboard-latest Cryptarabia-Live.apk \
+            --prerelease --target "${{ github.sha }}" \
+            --title "Cryptarabia Live (dernière version)" \
+            --notes "APK construit automatiquement depuis ${{ github.ref_name }} (${{ github.sha }})."
