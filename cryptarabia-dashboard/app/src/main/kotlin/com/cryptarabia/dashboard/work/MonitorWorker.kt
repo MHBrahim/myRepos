@@ -34,7 +34,7 @@ import java.util.concurrent.TimeUnit
 class MonitorWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
 
     override suspend fun doWork(): Result {
-        val app = applicationContext as CryptarabiaApp
+        val app = (applicationContext as CryptarabiaApp).services
         val s = app.settings.current()
         if (!s.isConfigured || !s.notifications) return Result.success()
         app.graph.apiVersion = s.apiVersion

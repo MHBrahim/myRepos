@@ -1,7 +1,5 @@
 package com.cryptarabia.dashboard.ui.screens
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -25,17 +23,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
+import com.cryptarabia.dashboard.platform.rememberOpenUrl
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
+import com.cryptarabia.dashboard.platform.RemoteImage
 import com.cryptarabia.dashboard.DashboardState
 import com.cryptarabia.dashboard.core.analytics.Fmt
 
 @Composable
 fun PostsScreen(state: DashboardState) {
-    val ctx = LocalContext.current
+    val openUrl = rememberOpenUrl()
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Spacer(Modifier.height(8.dp))
@@ -47,12 +45,12 @@ fun PostsScreen(state: DashboardState) {
         }
         items(state.posts, key = { it.id }) { p ->
             Card(
-                Modifier.fillMaxWidth().clickable(enabled = p.permalink != null) { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(p.permalink))) },
+                Modifier.fillMaxWidth().clickable(enabled = p.permalink != null) { p.permalink?.let(openUrl) },
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             ) {
                 Row(Modifier.padding(10.dp)) {
-                    AsyncImage(
-                        model = p.pictureUrl, contentDescription = null,
+                    RemoteImage(
+                        url = p.pictureUrl,
                         modifier = Modifier.size(64.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
                         contentScale = ContentScale.Crop,
                     )

@@ -1,6 +1,5 @@
 package com.cryptarabia.dashboard.data
 
-import android.content.Context
 import com.cryptarabia.dashboard.core.analytics.LiveTracker
 import com.cryptarabia.dashboard.core.model.Snapshot
 import kotlinx.coroutines.Dispatchers
@@ -11,9 +10,8 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.io.File
 
-/** Snapshot history on disk, shared by the live screen and the background worker. */
-class SnapshotStore(context: Context) {
-    private val file = File(context.filesDir, "snapshots.json")
+/** Snapshot history on disk, shared by the live screen and background alerts. */
+class SnapshotStore(private val file: File) {
     private val mutex = Mutex()
     private val json = Json { ignoreUnknownKeys = true }
     private val serializer = ListSerializer(Snapshot.serializer())
@@ -23,9 +21,10 @@ class SnapshotStore(context: Context) {
     suspend fun append(s: Snapshot): List<Snapshot> = mutex.withLock {
         val next = LiveTracker.compact(read() + s, s.timeMillis)
         withContext(Dispatchers.IO) {
-            val tmp = File(file.parentFile, "snapshots.tmp")
+            file.parentFile?.mkdirs()
+            val tmp = File(file.parentFile, file.name + ".tmp")
             tmp.writeText(json.encodeToString(serializer, next))
-            tmp.renameTo(file)
+            if (!tmp.renameTo(file)) { file.delete(); tmp.renameTo(file) }
         }
         next
     }

@@ -1,7 +1,5 @@
 package com.cryptarabia.dashboard.ui.screens
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -40,11 +38,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
+import com.cryptarabia.dashboard.platform.rememberOpenUrl
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
+import com.cryptarabia.dashboard.platform.RemoteImage
 import com.cryptarabia.dashboard.DashboardState
 import com.cryptarabia.dashboard.core.analytics.Fmt
 import com.cryptarabia.dashboard.core.api.MetricCatalog
@@ -105,8 +103,8 @@ private fun VideoRow(v: VideoStats, medianViews: Double, liveVph: Double?, now: 
     Card(Modifier.fillMaxWidth().clickable(onClick = onClick), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
         Row(Modifier.padding(10.dp)) {
             Box {
-                AsyncImage(
-                    model = v.thumbnailUrl, contentDescription = null,
+                RemoteImage(
+                    url = v.thumbnailUrl,
                     modifier = Modifier.width(72.dp).height(96.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
                     contentScale = ContentScale.Crop,
                 )
@@ -158,7 +156,7 @@ private fun Metric(label: String, value: String) {
 @Composable
 fun VideoDetailScreen(state: DashboardState, videoId: String, onBack: () -> Unit) {
     val v = state.videos.firstOrNull { it.id == videoId }
-    val ctx = LocalContext.current
+    val openUrl = rememberOpenUrl()
     val viz = LocalViz.current
     val now = System.currentTimeMillis()
     Column(Modifier.fillMaxSize()) {
@@ -166,7 +164,7 @@ fun VideoDetailScreen(state: DashboardState, videoId: String, onBack: () -> Unit
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Retour") }
             Text("Détail vidéo", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
             v?.permalink?.let { link ->
-                IconButton(onClick = { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link))) }) {
+                IconButton(onClick = { openUrl(link) }) {
                     Icon(Icons.AutoMirrored.Filled.OpenInNew, "Ouvrir dans Facebook")
                 }
             }
@@ -179,8 +177,8 @@ fun VideoDetailScreen(state: DashboardState, videoId: String, onBack: () -> Unit
         LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
                 Row {
-                    AsyncImage(
-                        model = v.thumbnailUrl, contentDescription = null,
+                    RemoteImage(
+                        url = v.thumbnailUrl,
                         modifier = Modifier.width(96.dp).aspectRatio(0.75f).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
                         contentScale = ContentScale.Crop,
                     )

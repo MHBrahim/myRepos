@@ -40,7 +40,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
+import com.cryptarabia.dashboard.platform.PlatformInfo
+import com.cryptarabia.dashboard.platform.RemoteImage
 import com.cryptarabia.dashboard.DashboardState
 import com.cryptarabia.dashboard.core.model.ManagedPage
 import com.cryptarabia.dashboard.data.Settings
@@ -81,7 +82,7 @@ fun SettingsScreen(
             )
         }
 
-        SectionCard("Alertes en arrière-plan", subtitle = "Vérification toutes les 15 min, même application fermée") {
+        SectionCard("Alertes", subtitle = PlatformInfo.alertsDescription) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Notifications (vidéo virale, cap d'abonnés)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                 Switch(checked = s.notifications, onCheckedChange = { v -> onUpdate { it.copy(notifications = v) } })
@@ -150,7 +151,7 @@ private fun ConnectCard(
             }
             state.managedPages.forEach { p ->
                 Row(Modifier.fillMaxWidth().clickable { onSelectPage(p) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    AsyncImage(p.pictureUrl, null, Modifier.size(36.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant), contentScale = ContentScale.Crop)
+                    RemoteImage(p.pictureUrl, Modifier.size(36.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant), contentScale = ContentScale.Crop)
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(p.name, style = MaterialTheme.typography.bodyLarge)
@@ -171,7 +172,7 @@ private fun ConnectCard(
             TextButton(onClick = { manual = false }) { Text("Utiliser un jeton d'utilisateur") }
         }
         Text(
-            "Le jeton reste sur ce téléphone (stockage privé de l'app, exclu des sauvegardes) et n'est envoyé qu'à graph.facebook.com.",
+            "Le jeton reste sur cet appareil (stockage privé de l'app, exclu des sauvegardes) et n'est envoyé qu'à graph.facebook.com.",
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp),
         )
     }

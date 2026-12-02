@@ -41,7 +41,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
+import com.cryptarabia.dashboard.platform.RemoteImage
 import com.cryptarabia.dashboard.DashboardState
 import com.cryptarabia.dashboard.core.analytics.Fmt
 import com.cryptarabia.dashboard.core.analytics.Priority
@@ -153,8 +153,8 @@ private fun Header(state: DashboardState, onRefresh: () -> Unit) {
     val pulse = rememberInfiniteTransition(label = "pulse")
     val a by pulse.animateFloat(0.3f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "a")
     Row(verticalAlignment = Alignment.CenterVertically) {
-        AsyncImage(
-            model = state.page?.pictureUrl, contentDescription = null,
+        RemoteImage(
+            url = state.page?.pictureUrl,
             modifier = Modifier.size(44.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
             contentScale = ContentScale.Crop,
         )
@@ -214,8 +214,8 @@ private fun LiveVideos(state: DashboardState, now: Long, onOpenVideo: (String) -
                 Modifier.fillMaxWidth().clickable { onOpenVideo(v.id) }.padding(vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                AsyncImage(
-                    model = v.thumbnailUrl, contentDescription = null,
+                RemoteImage(
+                    url = v.thumbnailUrl,
                     modifier = Modifier.size(52.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
                     contentScale = ContentScale.Crop,
                 )

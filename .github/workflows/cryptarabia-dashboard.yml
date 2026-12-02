@@ -1,4 +1,4 @@
-name: Cryptarabia Dashboard APK
+name: Cryptarabia Dashboard (Android + Windows)
 
 on:
   push:
@@ -13,18 +13,17 @@ permissions:
 defaults:
   run:
     working-directory: cryptarabia-dashboard
+    shell: bash
 
 jobs:
-  build:
+  android:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
-
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Test and build APK
@@ -36,28 +35,78 @@ jobs:
       - name: Report compiler errors as annotations
         if: failure()
         run: |
-          grep -E '^e: file://' build.log | head -40 | while IFS= read -r line; do
-            f=$(echo "$line" | sed -E 's#^e: file://[^ ]*/cryptarabia-dashboard/([^:]+):([0-9]+):([0-9]+) (.*)#cryptarabia-dashboard/\1#')
-            l=$(echo "$line" | sed -E 's#^e: file://[^:]+:([0-9]+):.*#\1#')
-            m=$(echo "$line" | sed -E 's#^e: file://[^ ]+:[0-9]+:[0-9]+ ##')
+          grep -E '^e: file:' build.log | head -40 | while IFS= read -r line; do
+            f=$(echo "$line" | sed -E 's#^e: file:/*([^ ]*cryptarabia-dashboard[/\\])?([^:]+):([0-9]+):.*#cryptarabia-dashboard/\2#')
+            l=$(echo "$line" | sed -E 's#^e: file:.*:([0-9]+):[0-9]+ .*#\1#')
+            m=$(echo "$line" | sed -E 's#^e: file:[^ ]+:[0-9]+:[0-9]+ ##')
             echo "::error file=$f,line=$l::$m"
           done
           grep -E 'FAILED|What went wrong' -A4 build.log | head -40 | while IFS= read -r line; do echo "::warning::$line"; done
 
-      - name: Rename APK
-        run: cp app/build/outputs/apk/release/app-release.apk Cryptarabia-Live.apk
-
+      - run: cp app/build/outputs/apk/release/app-release.apk Cryptarabia-Live.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: Cryptarabia-Live-apk
+          name: android
           path: cryptarabia-dashboard/Cryptarabia-Live.apk
 
+  windows:
+    runs-on: windows-latest
+    env:
+      SKIP_ANDROID: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Windows installer and portable app
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon :desktop:packageMsi :desktop:createDistributable 2>&1 | tee build.log
+
+      - name: Report compiler errors as annotations
+        if: failure()
+        run: |
+          grep -E '^e: file:' build.log | head -40 | while IFS= read -r line; do
+            f=$(echo "$line" | sed -E 's#^e: file:/*([^ ]*cryptarabia-dashboard[/\\])?([^:]+):([0-9]+):.*#cryptarabia-dashboard/\2#')
+            l=$(echo "$line" | sed -E 's#^e: file:.*:([0-9]+):[0-9]+ .*#\1#')
+            m=$(echo "$line" | sed -E 's#^e: file:[^ ]+:[0-9]+:[0-9]+ ##')
+            echo "::error file=$f,line=$l::$m"
+          done
+          grep -E 'FAILED|What went wrong' -A4 build.log | head -40 | while IFS= read -r line; do echo "::warning::$line"; done
+
+
+      - name: Collect files
+        run: |
+          cp desktop/build/compose/binaries/main/msi/*.msi Cryptarabia-Live-Windows.msi
+          cd "desktop/build/compose/binaries/main/app"
+          7z a -tzip "$GITHUB_WORKSPACE/cryptarabia-dashboard/Cryptarabia-Live-Windows-portable.zip" "Cryptarabia Live" > /dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            cryptarabia-dashboard/Cryptarabia-Live-Windows.msi
+            cryptarabia-dashboard/Cryptarabia-Live-Windows-portable.zip
+
+  release:
+    needs: [android, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
       - name: Publish to the "dashboard-latest" pre-release
+        working-directory: .
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          ls -la dist
           gh release delete dashboard-latest --yes --cleanup-tag || true
-          gh release create dashboard-latest Cryptarabia-Live.apk \
+          gh release create dashboard-latest dist/* \
             --prerelease --target "${{ github.sha }}" \
             --title "Cryptarabia Live (dernière version)" \
-            --notes "APK construit automatiquement depuis ${{ github.ref_name }} (${{ github.sha }})."
+            --notes "Android : Cryptarabia-Live.apk · Windows : Cryptarabia-Live-Windows.msi (installateur) ou Cryptarabia-Live-Windows-portable.zip (sans installation). Construit depuis ${{ github.ref_name }} (${{ github.sha }})."

@@ -1,4 +1,4 @@
-# Cryptarabia Live — tableau de bord Facebook en direct (Android)
+# Cryptarabia Live — tableau de bord Facebook en direct (Android + Windows)
 
 Application Android (Kotlin + Jetpack Compose) qui suit en direct la Page Facebook Cryptarabia,
 détaille chaque vidéo et Reel, et transforme les chiffres en conclusions et actions concrètes.
@@ -17,8 +17,17 @@ détaille chaque vidéo et Reel, et transforme les chiffres en conclusions et ac
 - **Alertes** (arrière-plan, toutes les 15 min) : vidéo qui décolle, cap d'abonnés franchi.
 
 ## Installer
-Chaque push construit l'APK via GitHub Actions et le publie dans la pré-version **dashboard-latest**
-(onglet *Releases* du dépôt). Téléchargez `Cryptarabia-Live.apk` sur le téléphone et autorisez l'installation.
+Chaque push construit les deux versions via GitHub Actions et les publie dans la pré-version **dashboard-latest**
+(onglet *Releases* du dépôt) :
+- **Android** : `Cryptarabia-Live.apk` — à télécharger sur le téléphone, puis autoriser l'installation.
+- **Windows** : `Cryptarabia-Live-Windows.msi` (installateur, raccourci dans le menu Démarrer) ou
+  `Cryptarabia-Live-Windows-portable.zip` (dézipper puis lancer `Cryptarabia Live.exe`).
+  L'app n'est pas signée : Windows SmartScreen peut afficher « Windows a protégé votre ordinateur » →
+  « Informations complémentaires » → « Exécuter quand même ».
+
+Sur Windows, fermer la fenêtre garde l'app active dans la zone de notification (près de l'horloge) pour
+continuer la surveillance et envoyer les alertes ; « Quitter » dans le menu de l'icône la ferme vraiment.
+Les réglages sont dans `%APPDATA%\CryptarabiaLive`.
 
 ## Connexion à Facebook
 1. developers.facebook.com → créer une app (type Business) avec le compte admin de la Page.
@@ -36,5 +45,9 @@ sont recalculées par Meta avec un délai (minutes à heures).
 
 ## Développement
 - `core/` : Kotlin/JVM pur — client Graph API (Batch API, détection automatique des noms de métriques
-  quand Meta en retire), modèles, moteur d'analyse. Tests : `SKIP_ANDROID=1 ./gradlew :core:test`.
-- `app/` : interface Android. Build : `./gradlew :app:assembleRelease` (SDK Android requis).
+  quand Meta en retire), modèles, moteur d'analyse. Tests : `CORE_ONLY=1 ./gradlew :core:test`.
+- `shared-ui/` : écrans, graphiques, thème et logique du tableau de bord, compilés à la fois par l'app Android
+  et par l'app Windows (seuls les petits fichiers `platform/Platform.kt` diffèrent : images, liens, retour).
+- `app/` : app Android. Build : `./gradlew :app:assembleRelease` (SDK Android requis).
+- `desktop/` : app Windows (Compose Desktop). Lancer : `SKIP_ANDROID=1 ./gradlew :desktop:run` ;
+  installateur : `:desktop:packageMsi` (à exécuter sous Windows).
