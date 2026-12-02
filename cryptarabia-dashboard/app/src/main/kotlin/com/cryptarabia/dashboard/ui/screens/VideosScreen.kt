@@ -172,7 +172,7 @@ fun VideoDetailScreen(state: DashboardState, videoId: String, onBack: () -> Unit
             }
         }
         if (v == null) {
-            Text("Vidéo introuvable.", Modifier.padding(16.dp)); return
+            Text("Vidéo introuvable.", Modifier.padding(16.dp)); return@Column
         }
         val all = state.videos
         fun median(f: (VideoStats) -> Double?) = all.mapNotNull(f).sorted().let { if (it.isEmpty()) null else it[it.size / 2] }

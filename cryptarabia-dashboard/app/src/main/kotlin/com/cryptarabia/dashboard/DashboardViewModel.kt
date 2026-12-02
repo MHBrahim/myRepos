@@ -92,9 +92,9 @@ class DashboardViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { tick(forceFull = true) }
     }
 
-    private suspend fun tick(forceFull: Boolean) = refreshLock.withLock {
+    private suspend fun tick(forceFull: Boolean): Unit = refreshLock.withLock {
         val s = c.settings.current()
-        if (!s.isConfigured) return
+        if (!s.isConfigured) return@withLock
         _state.update { it.copy(refreshing = true) }
         try {
             val now = System.currentTimeMillis()
@@ -110,7 +110,7 @@ class DashboardViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun liveRefresh(s: Settings) = coroutineScope {
+    private suspend fun liveRefresh(s: Settings): Unit = coroutineScope {
         val page = async { c.repository.pageInfo(s.pageId, s.pageToken) }
         val recent = _state.value.videos.sortedByDescending { it.createdTimeMillis }.take(liveVideoCount)
         val fresh = async { c.repository.withInsights(recent, s.pageToken) }
@@ -120,7 +120,7 @@ class DashboardViewModel(app: Application) : AndroidViewModel(app) {
         record(p, videos, s)
     }
 
-    private suspend fun fullRefresh(s: Settings) = coroutineScope {
+    private suspend fun fullRefresh(s: Settings): Unit = coroutineScope {
         val page = async { c.repository.pageInfo(s.pageId, s.pageToken) }
         val insights = async { runCatching { c.repository.pageInsights(s.pageId, s.pageToken) } }
         val videos = async { c.repository.videos(s.pageId, s.pageToken, limit = 40) }
