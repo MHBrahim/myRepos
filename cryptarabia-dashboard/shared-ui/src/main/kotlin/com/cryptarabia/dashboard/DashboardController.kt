@@ -269,12 +269,14 @@ class DashboardController(
     }
 
     private suspend fun refreshLists(s: Settings) {
-        val videos = c.repository.videos(s.pageId, s.pageToken, limit = 25)
+        val videos = runCatching { c.repository.videos(s.pageId, s.pageToken, limit = 25) }
+            .onFailure { if (it is GraphApiException && (it.isRateLimit || it.isAuthError)) throw it }
+            .getOrNull()
         val posts = runCatching { c.repository.posts(s.pageId, s.pageToken, limit = 40) }
             .onFailure { if (it is GraphApiException && (it.isRateLimit || it.isAuthError)) throw it }
             .getOrNull()
         _state.update {
-            it.copy(videos = videos, posts = posts ?: it.posts, lastListsMillis = System.currentTimeMillis())
+            it.copy(videos = videos ?: it.videos, posts = posts ?: it.posts, lastListsMillis = System.currentTimeMillis())
         }
     }
 
@@ -442,6 +444,7 @@ class DashboardController(
         e.isAuthError -> "Jeton refusé par Facebook (code ${e.code}${e.subcode?.let { "/$it" } ?: ""}) : ${e.message}. " +
             "Collez le nouveau jeton dans Réglages › Renouveler le jeton (l'historique est conservé)."
         e.code == 10 || e.code == 200 -> "Autorisation manquante : ${e.message}. Ajoutez read_insights et pages_read_engagement au jeton."
+        e.code == 1 || e.code == 2 -> "Facebook a renvoyé une erreur temporaire (${e.code}). L'app allège sa requête et réessaie automatiquement."
         else -> "Erreur Facebook (${e.code}) : ${e.message}"
     }
 }

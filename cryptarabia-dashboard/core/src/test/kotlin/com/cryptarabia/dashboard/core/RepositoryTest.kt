@@ -28,6 +28,7 @@ import kotlin.test.assertTrue
 /** Fake Graph API that counts calls the way Facebook does (each batch sub-request = 1 call). */
 class RepositoryTest {
     private lateinit var server: MockWebServer
+    private var heavyFails = false
     private val calls = mutableListOf<String>()
     private var supportsVideoExpansion = true
     private var rateLimited = false
@@ -62,6 +63,7 @@ class RepositoryTest {
         val metric = Regex("metric=([a-z0-9_,]+)").find(q)?.groupValues?.get(1)
         val fields = Regex("fields=([^&]+)").find(q)?.groupValues?.get(1).orEmpty()
         val wantsVideoInsights = fields.contains("video_insights")
+        if (heavyFails && fields.contains("video_reels")) return 500 to err(1, "An unknown error has occurred.")
         return when {
             q.contains("/me/accounts") && q.contains("access_token=BIZTOK") -> 200 to """{"data":[]}"""
             q.contains("/123?") && fields == "id,name,access_token" -> 200 to """{"id":"123","name":"Cryptarabia","access_token":"PAGETOK"}"""
@@ -204,5 +206,17 @@ class RepositoryTest {
         assertEquals("Cryptarabia", r.resolvePageToken("PAGETOK", "123").name)
         assertEquals("PAGETOK", r.resolvePageToken("BIZTOK", "123").accessToken)
         assertFailsWith<IllegalStateException> { r.resolvePageToken("USERTOK", "777") }
+    }
+
+    @Test fun `live snapshot falls back to a lighter query on unknown error`() = runTest {
+        heavyFails = true
+        val r = repo()
+        val live = r.liveSnapshot("123", "tok")
+        assertEquals(22048L, live.page.followers)
+        assertEquals(listOf("p1"), live.posts.map { it.id })
+        assertEquals(2, r.metricCache().liveVariant)
+        calls.clear()
+        r.liveSnapshot("123", "tok")
+        assertEquals(1, calls.size)
     }
 }

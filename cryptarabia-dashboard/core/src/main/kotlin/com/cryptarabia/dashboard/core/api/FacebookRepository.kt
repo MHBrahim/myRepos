@@ -30,8 +30,10 @@ data class MetricCache(
     val post: List<String>? = null,
     /** Whether `video_insights` can be expanded inside a video list (one call instead of one per video). */
     val videoInsightsExpansion: Boolean? = null,
-    /** Live query variant that works: 0 = everything in one call, 1 = without insight expansions. */
+    /** Live query variant that works (see [FacebookRepository.liveSnapshot]); lower = richer. */
     val liveVariant: Int? = null,
+    /** When [liveVariant] was found; richer variants are retried after a few hours (code 1 errors are often temporary). */
+    val liveVariantAtMillis: Long? = null,
 )
 
 /** Result of the one-call live refresh. */
@@ -113,6 +115,9 @@ class FacebookRepository(private val client: GraphClient, initial: MetricCache =
     private val postFields = "id,message,created_time,permalink_url,full_picture,status_type,shares," +
         "reactions.summary(total_count).limit(0),comments.summary(total_count).limit(0),attachments{media_type,type}"
 
+    private val postFieldsLight = "id,message,created_time,permalink_url,full_picture," +
+        "reactions.summary(total_count).limit(0),comments.summary(total_count).limit(0)"
+
     private fun postInsightsField(): String? =
         cache.post?.takeIf { it.isNotEmpty() }?.let { "insights.metric(${it.joinToString(",")}).period(lifetime)" }
 
@@ -120,18 +125,34 @@ class FacebookRepository(private val client: GraphClient, initial: MetricCache =
      * Followers + latest posts (with counts and views) + the 3 latest videos and Reels (with insights),
      * all in ONE Graph call via nested field expansion. Kept small: Facebook also bills computation time.
      */
-    suspend fun liveSnapshot(pageId: String, token: String, postLimit: Int = 10, videoLimit: Int = 3): LiveData {
+    /**
+     * One call: Page counters + latest posts and videos. Facebook answers heavy nested queries with
+     * "unknown error" (code 1), so lighter variants are tried in turn and the one that works is remembered:
+     * 0 = posts + reels + videos with insights, 1 = same without insights, 2 = posts + videos,
+     * 3 = posts only (light fields), 4 = Page counters only.
+     */
+    suspend fun liveSnapshot(
+        pageId: String, token: String, postLimit: Int = 10, videoLimit: Int = 3,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): LiveData {
         ensureVersion()
-        val variants = listOf(0, 1).filter { cache.liveVariant == null || it >= cache.liveVariant!! }
+        val known = cache.liveVariant
+        val stale = cache.liveVariantAtMillis?.let { nowMillis - it > 6 * 3_600_000L } ?: true
+        val start = if (known == null || (known > 0 && stale)) 0 else known
         var last: Exception? = null
-        for (variant in variants) {
+        for (variant in start..4) {
             val withInsights = variant == 0
             val pf = postFields + (if (withInsights) postInsightsField()?.let { ",$it" } ?: "" else "")
             val vf = videoFields + if (withInsights) ",video_insights" else ""
-            val fields = "$pageFields,posts.limit($postLimit){$pf},video_reels.limit($videoLimit){$vf},videos.limit($videoLimit){$vf}"
+            val fields = when (variant) {
+                0, 1 -> "$pageFields,posts.limit($postLimit){$pf},video_reels.limit($videoLimit){$vf},videos.limit($videoLimit){$vf}"
+                2 -> "$pageFields,posts.limit($postLimit){$postFields},videos.limit($videoLimit){$videoFields}"
+                3 -> "$pageFields,posts.limit($postLimit){$postFieldsLight}"
+                else -> pageFields
+            }
             try {
                 val o = client.get(pageId, token, mapOf("fields" to fields))
-                cache = cache.copy(liveVariant = variant)
+                if (variant != known || stale) cache = cache.copy(liveVariant = variant, liveVariantAtMillis = nowMillis)
                 val reels = edge(o, "video_reels")
                 val reelIds = reels.mapNotNull { it.str("id") }.toSet()
                 val videos = (reels + edge(o, "videos")).distinctBy { it.str("id") }
