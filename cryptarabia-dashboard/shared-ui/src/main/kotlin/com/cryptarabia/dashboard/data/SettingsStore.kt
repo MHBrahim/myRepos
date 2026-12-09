@@ -22,6 +22,11 @@ data class Settings(
     val apiVersion: String = GraphClient.DEFAULT_VERSION,
     val notifications: Boolean = true,
     val viralMultiplier: Double = 3.0,
+    /** Persisted so a restart does not call Facebook while it still blocks us. */
+    val pausedUntilMillis: Long? = null,
+    val quotaPercent: Int? = null,
+    val quotaSource: String = "",
+    val quotaAtMillis: Long? = null,
 ) {
     val isConfigured: Boolean get() = pageId.isNotBlank() && pageToken.isNotBlank()
 }

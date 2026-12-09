@@ -36,6 +36,10 @@ class MonitorWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
         val app = (applicationContext as CryptarabiaApp).services
         val s = app.settings.current()
         if (!s.isConfigured || !s.notifications) return Result.success()
+        val now0 = System.currentTimeMillis()
+        // Respect the app's quota pause and a recent reading at or above 100 %.
+        if (s.pausedUntilMillis?.let { now0 < it } == true) return Result.success()
+        if ((s.quotaPercent ?: 0) >= 80 && s.quotaAtMillis?.let { now0 - it < 3_600_000L } == true) return Result.success()
         app.graph.apiVersion = s.apiVersion
         return try {
             val before = app.snapshots.all()

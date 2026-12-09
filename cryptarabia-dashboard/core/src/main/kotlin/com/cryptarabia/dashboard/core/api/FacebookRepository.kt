@@ -95,10 +95,10 @@ class FacebookRepository(private val client: GraphClient, initial: MetricCache =
         cache.post?.takeIf { it.isNotEmpty() }?.let { "insights.metric(${it.joinToString(",")}).period(lifetime)" }
 
     /**
-     * Followers + latest posts (with counts and views) + latest videos and Reels (with insights),
-     * all in ONE Graph call via nested field expansion.
+     * Followers + latest posts (with counts and views) + the 3 latest videos and Reels (with insights),
+     * all in ONE Graph call via nested field expansion. Kept small: Facebook also bills computation time.
      */
-    suspend fun liveSnapshot(pageId: String, token: String, postLimit: Int = 10, videoLimit: Int = 6): LiveData {
+    suspend fun liveSnapshot(pageId: String, token: String, postLimit: Int = 10, videoLimit: Int = 3): LiveData {
         ensureVersion()
         val variants = listOf(0, 1).filter { cache.liveVariant == null || it >= cache.liveVariant!! }
         var last: Exception? = null

@@ -29,6 +29,8 @@ data class ApiUsage(
     /** Minutes until access comes back after a block, when Facebook says so. */
     val regainMinutes: Int?,
     val atMillis: Long,
+    /** Which counter is highest, in plain words (e.g. "App · temps de calcul"). */
+    val source: String = "",
 )
 
 class GraphApiException(
@@ -152,25 +154,32 @@ class GraphClient(
 internal object UsageParser {
     private val json = Json { ignoreUnknownKeys = true }
 
+    private val counterLabels = mapOf("call_count" to "nombre d'appels", "total_cputime" to "temps de calcul", "total_time" to "temps de traitement")
+
     fun parse(app: String?, page: String?, buc: String?): ApiUsage? {
         var max = -1
+        var source = ""
         var regain: Int? = null
-        fun scan(o: JsonObject) {
-            listOf("call_count", "total_cputime", "total_time").forEach { k ->
-                (o[k] as? kotlinx.serialization.json.JsonPrimitive)?.intOrNull?.let { if (it > max) max = it }
+        fun scan(o: JsonObject, origin: String) {
+            counterLabels.forEach { (k, label) ->
+                (o[k] as? kotlinx.serialization.json.JsonPrimitive)?.intOrNull?.let { if (it > max) { max = it; source = "$origin · $label" } }
             }
             (o["estimated_time_to_regain_access"] as? kotlinx.serialization.json.JsonPrimitive)?.intOrNull
                 ?.takeIf { it > 0 }?.let { regain = maxOf(regain ?: 0, it) }
         }
-        listOf(app, page).forEach { h ->
-            if (!h.isNullOrBlank()) (runCatching { json.parseToJsonElement(h) }.getOrNull() as? JsonObject)?.let(::scan)
+        listOf("Application Meta" to app, "Page" to page).forEach { (origin, h) ->
+            if (!h.isNullOrBlank()) (runCatching { json.parseToJsonElement(h) }.getOrNull() as? JsonObject)?.let { scan(it, origin) }
         }
         if (!buc.isNullOrBlank()) {
             (runCatching { json.parseToJsonElement(buc) }.getOrNull() as? JsonObject)?.values?.forEach { v ->
-                (v as? JsonArray)?.forEach { e -> (e as? JsonObject)?.let(::scan) }
+                (v as? JsonArray)?.forEach { e ->
+                    val o = e as? JsonObject ?: return@forEach
+                    val type = (o["type"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "usage"
+                    scan(o, "Usage métier ($type)")
+                }
             }
         }
         if (max < 0 && regain == null) return null
-        return ApiUsage(max.coerceAtLeast(0), regain, System.currentTimeMillis())
+        return ApiUsage(max.coerceAtLeast(0), regain, System.currentTimeMillis(), source)
     }
 }

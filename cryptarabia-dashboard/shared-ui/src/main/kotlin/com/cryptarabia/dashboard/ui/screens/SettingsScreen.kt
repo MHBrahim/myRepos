@@ -75,11 +75,17 @@ fun SettingsScreen(
                 "Utilisation actuelle : ${state.quotaPercent?.let { "$it %" } ?: "pas encore mesurée"} · ${state.callsThisSession} appel(s) depuis l'ouverture",
                 style = MaterialTheme.typography.bodyMedium,
             )
+            if (state.quotaSource.isNotBlank()) Text("Compteur le plus haut : ${state.quotaSource}", style = MaterialTheme.typography.bodySmall)
             state.pausedUntilMillis?.let {
-                Text("En pause jusqu'à ${fmtClock(it)} (limite atteinte).", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                Text("En pause jusqu'à ${fmtClock(it)} : aucun appel avant cette heure.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
             Text(
-                "Chaque relevé en direct = 1 appel (abonnés + 10 derniers posts + 6 dernières vidéos). Listes complètes toutes les 15 min, statistiques de la Page toutes les heures. " +
+                "Si le quota reste au-dessus de 100 % alors que l'app est en pause, quelque chose d'autre utilise la même application Meta : " +
+                    "une ancienne version de Cryptarabia Live sur le téléphone (désinstallez-la ou mettez-la à jour), l'Explorateur de l'API Graph, ou un autre outil branché sur ce jeton.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp),
+            )
+            Text(
+                "Chaque relevé en direct = 1 appel (abonnés + 10 derniers posts + 3 dernières vidéos). Listes complètes toutes les 15 min et statistiques de la Page toutes les heures, seulement si le quota est sous 50 %. " +
                     "Au-dessus de 50 % de quota les intervalles doublent, au-dessus de 75 % ils sont multipliés par 4. " +
                     "L'app ouverte sur le téléphone ET sur le PC consomme le même quota.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp),

@@ -58,8 +58,9 @@ data class DashboardState(
     val error: String? = null,
     /** While set, no call is made to Facebook (quota exceeded). */
     val pausedUntilMillis: Long? = null,
-    /** Highest quota usage reported by Facebook, in %. */
+    /** Highest quota usage reported by Facebook, in %, and which counter it is. */
     val quotaPercent: Int? = null,
+    val quotaSource: String = "",
     /** Calls made by this app since it started. */
     val callsThisSession: Long = 0,
     val managedPages: List<ManagedPage> = emptyList(),
@@ -150,14 +151,29 @@ class DashboardController(
         scope.launch {
             c.settings.flow.collect { s ->
                 c.graph.apiVersion = s.apiVersion
-                _state.update { it.copy(settings = s, settingsLoaded = true) }
+                _state.update {
+                    it.copy(
+                        settings = s, settingsLoaded = true,
+                        pausedUntilMillis = it.pausedUntilMillis ?: s.pausedUntilMillis?.takeIf { p -> p > System.currentTimeMillis() },
+                        quotaPercent = it.quotaPercent ?: s.quotaPercent,
+                        quotaSource = it.quotaSource.ifBlank { s.quotaSource },
+                    )
+                }
             }
         }
         scope.launch { _state.update { it.copy(history = c.snapshots.all()) } }
     }
 
     /** Usage-based slowdown: 1x under 50 %, 2x under 75 %, 4x above. */
-    private fun slowdown(): Int = when (val u = c.graph.lastUsage?.takeIf { System.currentTimeMillis() - it.atMillis < 3_600_000L }?.percent ?: 0) {
+    /** Latest quota reading (this session, or persisted from the previous one), if less than 1 h old. */
+    private fun knownQuota(): Int? {
+        val now = System.currentTimeMillis()
+        c.graph.lastUsage?.takeIf { now - it.atMillis < 3_600_000L }?.let { return it.percent }
+        val s = c.settings.current()
+        return s.quotaPercent?.takeIf { s.quotaAtMillis != null && now - s.quotaAtMillis < 3_600_000L }
+    }
+
+    private fun slowdown(): Int = when (val u = knownQuota() ?: 0) {
         in 0..49 -> 1
         in 50..74 -> 2
         else -> if (u >= 90) 8 else 4
@@ -191,28 +207,39 @@ class DashboardController(
         val s = c.settings.current()
         if (!s.isConfigured) return@withLock
         val now = System.currentTimeMillis()
-        _state.value.pausedUntilMillis?.let { until ->
-            if (now < until) {
-                _state.update { it.copy(error = pausedMessage(until)) }
-                return@withLock
-            }
+        val pausedUntil = listOfNotNull(_state.value.pausedUntilMillis, s.pausedUntilMillis).maxOrNull()
+        if (pausedUntil != null && now < pausedUntil) {
+            // Every call made while blocked pushes Facebook's unblock time further: make none.
+            _state.update { it.copy(pausedUntilMillis = pausedUntil, error = pausedMessage(pausedUntil)) }
+            return@withLock
+        }
+        // Over the limit and not coming out of a pause: wait. (After a pause, one probe call is allowed.)
+        if ((knownQuota() ?: 0) >= 100 && s.pausedUntilMillis == null) {
+            pause(now + 20 * 60_000L)
+            return@withLock
         }
         _state.update { it.copy(refreshing = true, pausedUntilMillis = null) }
         try {
+            // 1 call first; its quota header decides whether the heavier refreshes may run.
+            refreshLive(s)
+            val quota = knownQuota() ?: 0
             val st = _state.value
             val k = slowdown()
-            val listsDue = force || st.lastListsMillis == null || now - st.lastListsMillis >= listsEveryMillis * k
+            val noData = st.lastListsMillis == null
+            val listsDue = noData || force || now - st.lastListsMillis!! >= listsEveryMillis * k
             val insightsDue = st.lastInsightsMillis == null || now - st.lastInsightsMillis >= insightsEveryMillis * k
-            if (listsDue) refreshLists(s)
-            if (insightsDue) refreshPageInsights(s)
-            refreshLive(s)
+            if (listsDue && quota < (if (noData) 75 else 50)) refreshLists(s)
+            if (insightsDue && (knownQuota() ?: 0) < 50) refreshPageInsights(s)
             backoffMinutes = 0
             _state.update { it.copy(error = null) }
+            if (s.pausedUntilMillis != null) c.settings.update { it.copy(pausedUntilMillis = null) }
+            // Over the limit even though this call went through: stop before Facebook blocks.
+            if ((knownQuota() ?: 0) >= 100) pause(System.currentTimeMillis() + 20 * 60_000L)
         } catch (e: GraphApiException) {
             if (e.isRateLimit) {
-                backoffMinutes = (if (backoffMinutes == 0) 15 else backoffMinutes * 2).coerceAtMost(120)
-                val until = now + (e.regainMinutes ?: backoffMinutes) * 60_000L
-                _state.update { it.copy(pausedUntilMillis = until, error = pausedMessage(until)) }
+                backoffMinutes = (if (backoffMinutes == 0) 20 else backoffMinutes * 2).coerceAtMost(120)
+                val wait = maxOf(e.regainMinutes ?: 0, backoffMinutes) + 5
+                pause(now + wait * 60_000L)
             } else {
                 _state.update { it.copy(error = explain(e)) }
             }
@@ -220,10 +247,22 @@ class DashboardController(
             _state.update { it.copy(error = "Connexion impossible : ${e.message ?: e.javaClass.simpleName}") }
         } finally {
             c.saveMetricCache()
+            val u = c.graph.lastUsage
+            if (u != null) c.settings.update { it.copy(quotaPercent = u.percent, quotaSource = u.source, quotaAtMillis = u.atMillis) }
             _state.update {
-                it.copy(refreshing = false, quotaPercent = c.graph.lastUsage?.percent, callsThisSession = c.graph.callCount)
+                it.copy(
+                    refreshing = false,
+                    quotaPercent = u?.percent ?: it.quotaPercent,
+                    quotaSource = u?.source ?: it.quotaSource,
+                    callsThisSession = c.graph.callCount,
+                )
             }
         }
+    }
+
+    private suspend fun pause(until: Long) {
+        c.settings.update { it.copy(pausedUntilMillis = until) }
+        _state.update { it.copy(pausedUntilMillis = until, error = pausedMessage(until)) }
     }
 
     private suspend fun refreshLists(s: Settings) {
@@ -249,6 +288,7 @@ class DashboardController(
     /** One call: followers + latest posts and videos with their counters; merged into the lists. */
     private suspend fun refreshLive(s: Settings) {
         val live = c.repository.liveSnapshot(s.pageId, s.pageToken, postLimit = AppServices.LIVE_ITEMS)
+        if (s.pageName != live.page.name && live.page.name.isNotBlank()) c.settings.update { it.copy(pageName = live.page.name) }
         val now = System.currentTimeMillis()
         val st = _state.value
         val videos = mergeVideos(st.videos, live.videos)
@@ -289,8 +329,8 @@ class DashboardController(
 
     private fun pausedMessage(until: Long): String {
         val t = java.text.SimpleDateFormat("HH:mm", java.util.Locale.FRANCE).format(java.util.Date(until))
-        return "Quota Facebook dépassé : l'app se met en pause et reprend automatiquement vers $t (les données affichées restent celles du dernier relevé). " +
-            "Si l'app tourne aussi sur un autre appareil, elle consomme le même quota."
+        return "Quota Facebook dépassé : aucun appel jusqu'à $t (chaque appel pendant un blocage repousse la reprise). " +
+            "Vérifiez qu'aucune ancienne version ne tourne encore sur le téléphone : elle consomme le même quota."
     }
 
     // ---------- setup ----------

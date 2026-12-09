@@ -177,7 +177,7 @@ private fun Header(state: DashboardState, onRefresh: () -> Unit) {
                         state.pausedUntilMillis != null -> "EN PAUSE (quota Facebook) · dernier relevé ${state.lastLiveMillis?.let { fmtClock(it) } ?: "—"}"
                         state.lastLiveMillis != null -> "EN DIRECT · mis à jour à ${fmtClock(state.lastLiveMillis)} · toutes les ${state.settings.refreshSeconds} s"
                         else -> "Connexion…"
-                    } + (state.quotaPercent?.let { " · quota $it %" } ?: ""),
+                    } + (state.quotaPercent?.let { " · quota $it %" + (if (state.quotaSource.isNotBlank()) " (${state.quotaSource})" else "") } ?: ""),
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -194,7 +194,7 @@ private fun FollowersCard(state: DashboardState) {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Abonnés", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(state.page?.followers?.let { "%,d".format(it).replace(',', ' ') } ?: "—", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
+                Text((state.page?.followers ?: state.history.lastOrNull { it.followers != null }?.followers)?.let { "%,d".format(it).replace(',', ' ') } ?: "—", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
                 state.page?.fans?.let { Text("Mentions J'aime : ${Fmt.compact(it.toDouble())}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
             Column(horizontalAlignment = Alignment.End) {
