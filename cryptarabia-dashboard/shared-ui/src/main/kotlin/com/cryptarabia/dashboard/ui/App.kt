@@ -65,6 +65,10 @@ fun DashboardApp(controller: DashboardController) {
         if (state.settingsLoaded && !state.settings.isConfigured) tab = Tab.SETTINGS
         else if (state.settings.isConfigured && tab == Tab.SETTINGS && state.page == null) tab = Tab.LIVE
     }
+    // Refused token: open Réglages, where the "Renouveler le jeton" card is.
+    LaunchedEffect(state.authError) {
+        if (state.authError) { tab = Tab.SETTINGS; videoId = null; postId = null }
+    }
     PlatformBackHandler(enabled = videoId != null || postId != null) { videoId = null; postId = null }
 
     val open: (String) -> Unit = { videoId = it; postId = null }
@@ -106,7 +110,7 @@ fun DashboardApp(controller: DashboardController) {
                             Tab.ANALYSIS -> AnalysisScreen(state, open)
                             Tab.SETTINGS -> SettingsScreen(
                                 state, controller::loadPages, controller::selectPage, controller::setManualPage,
-                                controller::updateSettings, controller::disconnect,
+                                controller::updateSettings, controller::disconnect, controller::renewToken,
                             )
                         }
                     }

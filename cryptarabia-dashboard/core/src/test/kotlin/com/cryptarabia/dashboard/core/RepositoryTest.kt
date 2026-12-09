@@ -63,6 +63,8 @@ class RepositoryTest {
         val fields = Regex("fields=([^&]+)").find(q)?.groupValues?.get(1).orEmpty()
         val wantsVideoInsights = fields.contains("video_insights")
         return when {
+            q.contains("/me/accounts") -> 200 to """{"data":[{"id":"123","name":"Cryptarabia","access_token":"PAGETOK"}]}"""
+            q.contains("/me?") -> 200 to (if (q.contains("access_token=PAGETOK")) """{"id":"123","name":"Cryptarabia"}""" else """{"id":"999","name":"User"}""")
             q.contains("/insights") && metric != null -> {
                 val names = metric.split(",")
                 if (names.any { it in retired }) 400 to err(100, "(#100) The value must be a valid insights metric")
@@ -191,5 +193,13 @@ class RepositoryTest {
         assertTrue(e.isRateLimit)
         assertEquals(17, e.regainMinutes)
         assertEquals(100, client.lastUsage!!.percent)
+    }
+
+    @Test fun `user or page token resolves to the page token`() = runTest {
+        val r = repo()
+        assertEquals("PAGETOK", r.resolvePageToken("USERTOK", "123").accessToken)
+        assertEquals("PAGETOK", r.resolvePageToken("PAGETOK", "123").accessToken)
+        assertEquals("Cryptarabia", r.resolvePageToken("PAGETOK", "123").name)
+        assertFailsWith<IllegalStateException> { r.resolvePageToken("USERTOK", "777") }
     }
 }

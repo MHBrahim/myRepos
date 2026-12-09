@@ -58,6 +58,9 @@ data class DashboardState(
     val error: String? = null,
     /** While set, no call is made to Facebook (quota exceeded). */
     val pausedUntilMillis: Long? = null,
+    /** The stored token was refused: no call is made until a new one is entered. */
+    val authError: Boolean = false,
+    val renewing: Boolean = false,
     /** Highest quota usage reported by Facebook, in %, and which counter it is. */
     val quotaPercent: Int? = null,
     val quotaSource: String = "",
@@ -185,7 +188,7 @@ class DashboardController(
         loop = scope.launch {
             while (isActive) {
                 val s = _state.value.settings
-                if (s.isConfigured) tick(force = false)
+                if (s.isConfigured && !_state.value.authError) tick(force = false)
                 val base = s.refreshSeconds.coerceAtLeast(30) * 1000L
                 val paused = _state.value.pausedUntilMillis?.let { it - System.currentTimeMillis() }?.takeIf { it > 0 }
                 delay(paused?.coerceAtMost(base * 8)?.coerceAtLeast(base) ?: (base * slowdown()))
@@ -241,7 +244,7 @@ class DashboardController(
                 val wait = maxOf(e.regainMinutes ?: 0, backoffMinutes) + 5
                 pause(now + wait * 60_000L)
             } else {
-                _state.update { it.copy(error = explain(e)) }
+                _state.update { it.copy(error = explain(e), authError = e.isAuthError) }
             }
         } catch (e: Exception) {
             _state.update { it.copy(error = "Connexion impossible : ${e.message ?: e.javaClass.simpleName}") }
@@ -370,9 +373,48 @@ class DashboardController(
         }
     }
 
-    /** Manual setup with a Page ID + Page token (skips /me/accounts). */
-    fun setManualPage(pageId: String, pageToken: String) =
-        selectPage(ManagedPage(pageId.trim(), "", pageToken.trim(), null))
+    /** Manual setup with a Page ID + a Page token (or a user token, converted automatically). */
+    fun setManualPage(pageId: String, token: String) {
+        scope.launch {
+            _state.update { it.copy(renewing = true, error = null) }
+            try {
+                selectPage(c.repository.resolvePageToken(token, pageId.trim()))
+            } catch (e: GraphApiException) {
+                _state.update { it.copy(error = explain(e)) }
+            } catch (e: Exception) {
+                _state.update { it.copy(error = e.message ?: "Connexion impossible") }
+            } finally {
+                _state.update { it.copy(renewing = false) }
+            }
+        }
+    }
+
+    /** Replaces an expired token for the connected Page, keeping history and settings. */
+    fun renewToken(token: String) {
+        scope.launch {
+            val s = c.settings.current()
+            _state.update { it.copy(renewing = true) }
+            try {
+                val page = c.repository.resolvePageToken(token, s.pageId)
+                val isUserToken = page.accessToken != token.trim()
+                c.settings.update {
+                    it.copy(
+                        pageToken = page.accessToken,
+                        pageName = page.name.ifBlank { it.pageName },
+                        userToken = if (isUserToken) token.trim() else it.userToken,
+                    )
+                }
+                _state.update { it.copy(authError = false, error = null) }
+                tick(force = true)
+            } catch (e: GraphApiException) {
+                _state.update { it.copy(error = explain(e)) }
+            } catch (e: Exception) {
+                _state.update { it.copy(error = e.message ?: "Connexion impossible") }
+            } finally {
+                _state.update { it.copy(renewing = false) }
+            }
+        }
+    }
 
     fun updateSettings(block: (Settings) -> Settings) {
         scope.launch {
@@ -396,7 +438,8 @@ class DashboardController(
     fun dismissError() = _state.update { it.copy(error = null) }
 
     private fun explain(e: GraphApiException): String = when {
-        e.isAuthError -> "Jeton expiré ou invalide (code ${e.code}). Générez un nouveau jeton dans Réglages."
+        e.isAuthError -> "Jeton refusé par Facebook (code ${e.code}${e.subcode?.let { "/$it" } ?: ""}) : ${e.message}. " +
+            "Collez le nouveau jeton dans Réglages › Renouveler le jeton (l'historique est conservé)."
         e.code == 10 || e.code == 200 -> "Autorisation manquante : ${e.message}. Ajoutez read_insights et pages_read_engagement au jeton."
         else -> "Erreur Facebook (${e.code}) : ${e.message}"
     }

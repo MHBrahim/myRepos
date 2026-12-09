@@ -54,6 +54,7 @@ fun SettingsScreen(
     onManual: (String, String) -> Unit,
     onUpdate: ((Settings) -> Settings) -> Unit,
     onDisconnect: () -> Unit,
+    onRenewToken: (String) -> Unit,
 ) {
     val s = state.settings
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -66,6 +67,7 @@ fun SettingsScreen(
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(onClick = onDisconnect) { Text("Déconnecter / changer de Page") }
             }
+            RenewTokenCard(state, onRenewToken)
         } else {
             ConnectCard(state, onLoadPages, onSelectPage, onManual)
         }
@@ -186,16 +188,45 @@ private fun ConnectCard(
         } else {
             OutlinedTextField(pageId, { pageId = it }, label = { Text("ID de la Page") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(
-                pageToken, { pageToken = it }, label = { Text("Jeton de Page") }, singleLine = true,
+                pageToken, { pageToken = it }, label = { Text("Jeton de Page (ou d'utilisateur)") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(8.dp))
-            Button(onClick = { onManual(pageId, pageToken) }, enabled = pageId.isNotBlank() && pageToken.length > 20) { Text("Connecter") }
+            Button(onClick = { onManual(pageId, pageToken) }, enabled = pageId.isNotBlank() && pageToken.length > 20 && !state.renewing) { Text("Connecter") }
             TextButton(onClick = { manual = false }) { Text("Utiliser un jeton d'utilisateur") }
         }
         Text(
             "Le jeton reste sur cet appareil (stockage privé de l'app, exclu des sauvegardes) et n'est envoyé qu'à graph.facebook.com.",
             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp),
+        )
+    }
+}
+
+@Composable
+private fun RenewTokenCard(state: DashboardState, onRenew: (String) -> Unit) {
+    var token by remember { mutableStateOf("") }
+    SectionCard(
+        "Renouveler le jeton",
+        subtitle = if (state.authError) "Facebook refuse le jeton actuel : collez-en un nouveau" else "Quand le jeton expire. L'historique est conservé.",
+    ) {
+        if (state.authError && state.error != null) {
+            Text(state.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(8.dp))
+        }
+        OutlinedTextField(
+            token, { token = it }, label = { Text("Nouveau jeton (utilisateur ou Page)") }, singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Button(onClick = { onRenew(token); token = "" }, enabled = token.trim().length > 20 && !state.renewing) { Text("Enregistrer le jeton") }
+            if (state.renewing) { Spacer(Modifier.width(12.dp)); CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) }
+        }
+        Text(
+            "Un jeton d'utilisateur est converti automatiquement en jeton de Page. Pour qu'il n'expire plus : dans l'outil de débogage des jetons, " +
+                "cliquez « Prolonger le jeton d'accès » (60 jours) avant de le coller ; le jeton de Page qui en est tiré n'expire pas.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp),
         )
     }
 }

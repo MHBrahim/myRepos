@@ -69,6 +69,20 @@ class FacebookRepository(private val client: GraphClient, initial: MetricCache =
         }
     }
 
+    /**
+     * Accepts either a Page token or a user token and returns the Page token for [pageId].
+     * A Page token answers /me with the Page itself; a user token is exchanged via /me/accounts.
+     */
+    suspend fun resolvePageToken(token: String, pageId: String): ManagedPage {
+        val t = token.trim()
+        val me = client.get("me", t, mapOf("fields" to "id,name"))
+        if (me.str("id") == pageId) return ManagedPage(pageId, me.str("name").orEmpty(), t, null)
+        return listPages(t).firstOrNull { it.id == pageId }
+            ?: throw IllegalStateException(
+                "Ce jeton n'a pas accès à la Page $pageId. Générez-le avec le compte qui administre la Page et cochez cette Page lors de l'autorisation.",
+            )
+    }
+
     private val pageFields = "id,name,picture{url},followers_count,fan_count,category,link"
 
     suspend fun pageInfo(pageId: String, token: String): PageInfo =
