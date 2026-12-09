@@ -347,7 +347,8 @@ class DashboardController(
                 _state.update {
                     it.copy(
                         managedPages = pages,
-                        error = if (pages.isEmpty()) "Aucune Page trouvée pour ce jeton. Vérifiez les autorisations pages_show_list et pages_read_engagement." else null,
+                        error = if (pages.isEmpty()) "Facebook ne liste aucune Page pour ce jeton (fréquent pour une Page gérée via Business). " +
+                            "Cliquez « J'ai déjà un ID de Page », puis collez l'ID de la Page et ce même jeton." else null,
                     )
                 }
             } catch (e: GraphApiException) {

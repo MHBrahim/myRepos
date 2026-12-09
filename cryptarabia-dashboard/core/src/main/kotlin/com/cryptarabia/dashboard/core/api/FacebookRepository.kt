@@ -77,8 +77,16 @@ class FacebookRepository(private val client: GraphClient, initial: MetricCache =
         val t = token.trim()
         val me = client.get("me", t, mapOf("fields" to "id,name"))
         if (me.str("id") == pageId) return ManagedPage(pageId, me.str("name").orEmpty(), t, null)
-        return listPages(t).firstOrNull { it.id == pageId }
-            ?: throw IllegalStateException(
+        runCatching { listPages(t).firstOrNull { it.id == pageId } }.getOrNull()?.let { return it }
+        // Pages managed through a Business portfolio or granted per-Page ("granular scopes") are often
+        // missing from /me/accounts; asking the Page directly for its token works in that case.
+        val direct = runCatching { client.get(pageId, t, mapOf("fields" to "id,name,access_token")) }
+        direct.getOrNull()?.let { o ->
+            val pt = o.str("access_token")
+            if (pt != null) return ManagedPage(pageId, o.str("name").orEmpty(), pt, null)
+        }
+        direct.exceptionOrNull()?.let { if (it is GraphApiException && (it.isAuthError || it.isRateLimit)) throw it }
+        throw IllegalStateException(
                 "Ce jeton n'a pas accès à la Page $pageId. Générez-le avec le compte qui administre la Page et cochez cette Page lors de l'autorisation.",
             )
     }
