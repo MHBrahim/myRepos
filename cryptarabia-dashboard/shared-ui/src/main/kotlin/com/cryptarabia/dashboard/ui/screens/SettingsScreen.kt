@@ -70,7 +70,23 @@ fun SettingsScreen(
             ConnectCard(state, onLoadPages, onSelectPage, onManual)
         }
 
-        SectionCard("Rafraîchissement en direct", subtitle = "Abonnés et vues des vidéos récentes à chaque cycle ; statistiques complètes toutes les 5 min") {
+        SectionCard("Quota Facebook", subtitle = "Facebook limite le nombre d'appels par heure ; l'app s'adapte automatiquement") {
+            Text(
+                "Utilisation actuelle : ${state.quotaPercent?.let { "$it %" } ?: "pas encore mesurée"} · ${state.callsThisSession} appel(s) depuis l'ouverture",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            state.pausedUntilMillis?.let {
+                Text("En pause jusqu'à ${fmtClock(it)} (limite atteinte).", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+            Text(
+                "Chaque relevé en direct = 1 appel (abonnés + 10 derniers posts + 6 dernières vidéos). Listes complètes toutes les 15 min, statistiques de la Page toutes les heures. " +
+                    "Au-dessus de 50 % de quota les intervalles doublent, au-dessus de 75 % ils sont multipliés par 4. " +
+                    "L'app ouverte sur le téléphone ET sur le PC consomme le même quota.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+
+        SectionCard("Rafraîchissement en direct", subtitle = "Fréquence des relevés (abonnés, vues, réactions, commentaires, partages)") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(30 to "30 s", 60 to "1 min", 120 to "2 min", 300 to "5 min").forEach { (sec, label) ->
                     FilterChip(selected = s.refreshSeconds == sec, onClick = { onUpdate { it.copy(refreshSeconds = sec) } }, label = { Text(label) })

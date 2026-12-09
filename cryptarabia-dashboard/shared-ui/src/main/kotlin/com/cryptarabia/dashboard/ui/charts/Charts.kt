@@ -76,6 +76,8 @@ fun LineChart(
     series: List<ChartSeries>,
     modifier: Modifier = Modifier,
     height: Int = 180,
+    /** false for cumulative live counters, so small changes stay visible. */
+    zeroBased: Boolean = true,
     formatValue: (Double) -> String,
     formatX: (Long) -> String,
 ) {
@@ -92,8 +94,10 @@ fun LineChart(
     val minX = all.minOf { it.first }
     val maxX = all.maxOf { it.first }.coerceAtLeast(minX + 1)
     val minYRaw = all.minOf { it.second }
-    val yMin = if (minYRaw >= 0) 0.0 else minYRaw
-    val yMax = niceMax(all.maxOf { it.second })
+    val maxYRaw = all.maxOf { it.second }
+    val pad = ((maxYRaw - minYRaw) * 0.15).takeIf { it > 0 } ?: maxOf(1.0, kotlin.math.abs(maxYRaw) * 0.05)
+    val yMin = if (zeroBased) (if (minYRaw >= 0) 0.0 else minYRaw) else (minYRaw - pad).coerceAtLeast(if (minYRaw >= 0) 0.0 else Double.NEGATIVE_INFINITY)
+    val yMax = if (zeroBased) niceMax(maxYRaw) else maxYRaw + pad
     val axisStyle = TextStyle(fontSize = 10.sp, color = viz.axisText)
 
     Column(modifier) {

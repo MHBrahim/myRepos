@@ -9,6 +9,9 @@ import com.cryptarabia.dashboard.core.analytics.Recommendation
 import com.cryptarabia.dashboard.core.api.FacebookRepository
 import com.cryptarabia.dashboard.core.api.GraphClient
 import com.cryptarabia.dashboard.core.api.GraphApiException
+import com.cryptarabia.dashboard.core.api.MetricCache
+import com.cryptarabia.dashboard.core.model.counts
+import kotlinx.serialization.json.Json
 import com.cryptarabia.dashboard.core.model.ManagedPage
 import com.cryptarabia.dashboard.core.model.PageInfo
 import com.cryptarabia.dashboard.core.model.PageInsights
@@ -49,9 +52,16 @@ data class DashboardState(
     val live: LiveDeltas? = null,
     val history: List<Snapshot> = emptyList(),
     val lastLiveMillis: Long? = null,
-    val lastFullMillis: Long? = null,
+    val lastListsMillis: Long? = null,
+    val lastInsightsMillis: Long? = null,
     val refreshing: Boolean = false,
     val error: String? = null,
+    /** While set, no call is made to Facebook (quota exceeded). */
+    val pausedUntilMillis: Long? = null,
+    /** Highest quota usage reported by Facebook, in %. */
+    val quotaPercent: Int? = null,
+    /** Calls made by this app since it started. */
+    val callsThisSession: Long = 0,
     val managedPages: List<ManagedPage> = emptyList(),
     val pagesLoading: Boolean = false,
     val sessionStartMillis: Long = System.currentTimeMillis(),
@@ -64,7 +74,40 @@ class AppServices(dataDir: File) {
     val graph = GraphClient(
         OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build(),
     )
-    val repository = FacebookRepository(graph)
+    private val cacheFile = File(dataDir, "metric-cache.json")
+    private val json = Json { ignoreUnknownKeys = true }
+    val repository = FacebookRepository(
+        graph,
+        runCatching { json.decodeFromString(MetricCache.serializer(), cacheFile.readText()) }.getOrDefault(MetricCache()),
+    )
+
+    /** Saves what the repository learned (valid metric names...) so the next start makes no probe calls. */
+    fun saveMetricCache() {
+        runCatching {
+            cacheFile.parentFile?.mkdirs()
+            cacheFile.writeText(json.encodeToString(MetricCache.serializer(), repository.metricCache()))
+        }
+    }
+
+    /** Records a live reading (followers + per-item counters) and returns the updated history. */
+    suspend fun recordSnapshot(page: PageInfo, videos: List<VideoStats>, posts: List<PostStats>, now: Long): List<Snapshot> {
+        val recentVideos = videos.sortedByDescending { it.createdTimeMillis }.take(LIVE_ITEMS)
+        val recentPosts = posts.sortedByDescending { it.createdTimeMillis }.take(LIVE_ITEMS)
+        return snapshots.append(
+            Snapshot(
+                timeMillis = now,
+                followers = page.followers,
+                fans = page.fans,
+                videoViews = recentVideos.associate { it.id to it.views },
+                items = recentVideos.associate { it.id to it.counts() } + recentPosts.associate { it.id to it.counts() },
+            ),
+        )
+    }
+
+    companion object {
+        /** Posts and videos tracked on every live tick. */
+        const val LIVE_ITEMS = 10
+    }
 }
 
 /** Platform-specific behavior (Android: WorkManager; Windows: tray notifications). */
@@ -76,6 +119,12 @@ interface PlatformHooks {
 /**
  * Platform-independent dashboard logic: polling loop, refreshes, analysis, setup.
  * Android wraps it in a ViewModel; the Windows app owns it directly.
+ *
+ * Call budget (Facebook counts every request against an hourly quota):
+ *  - every tick: 1 call (followers + 10 latest posts + 6 latest videos/Reels with counters);
+ *  - every 15 min: full video and post lists with insights (about 3 calls);
+ *  - every 60 min: Page insights (1 call).
+ * Intervals stretch when Facebook reports high usage, and everything pauses after a block.
  */
 class DashboardController(
     private val scope: CoroutineScope,
@@ -92,11 +141,10 @@ class DashboardController(
 
     private var loop: Job? = null
     private val refreshLock = Mutex()
+    private var backoffMinutes = 0
 
-    /** Full refresh (page insights, all videos, posts, analysis) at most this often. */
-    private val fullEveryMillis = 5 * 60_000L
-    /** Videos refreshed on every live tick. */
-    private val liveVideoCount = 12
+    private val listsEveryMillis = 15 * 60_000L
+    private val insightsEveryMillis = 60 * 60_000L
 
     init {
         scope.launch {
@@ -108,14 +156,23 @@ class DashboardController(
         scope.launch { _state.update { it.copy(history = c.snapshots.all()) } }
     }
 
-    /** Called when the UI is visible. */
+    /** Usage-based slowdown: 1x under 50 %, 2x under 75 %, 4x above. */
+    private fun slowdown(): Int = when (val u = c.graph.lastUsage?.takeIf { System.currentTimeMillis() - it.atMillis < 3_600_000L }?.percent ?: 0) {
+        in 0..49 -> 1
+        in 50..74 -> 2
+        else -> if (u >= 90) 8 else 4
+    }
+
+    /** Called when the UI is visible (Android) or at launch (Windows). */
     fun start() {
         if (loop?.isActive == true) return
         loop = scope.launch {
             while (isActive) {
                 val s = _state.value.settings
-                if (s.isConfigured) tick(forceFull = false)
-                delay(s.refreshSeconds.coerceAtLeast(30) * 1000L)
+                if (s.isConfigured) tick(force = false)
+                val base = s.refreshSeconds.coerceAtLeast(30) * 1000L
+                val paused = _state.value.pausedUntilMillis?.let { it - System.currentTimeMillis() }?.takeIf { it > 0 }
+                delay(paused?.coerceAtMost(base * 8)?.coerceAtLeast(base) ?: (base * slowdown()))
             }
         }
     }
@@ -125,73 +182,83 @@ class DashboardController(
         loop = null
     }
 
+    /** Manual refresh: also reloads the lists. Ignored while Facebook has us paused. */
     fun refreshNow() {
-        scope.launch { tick(forceFull = true) }
+        scope.launch { tick(force = true) }
     }
 
-    private suspend fun tick(forceFull: Boolean): Unit = refreshLock.withLock {
+    private suspend fun tick(force: Boolean): Unit = refreshLock.withLock {
         val s = c.settings.current()
         if (!s.isConfigured) return@withLock
-        _state.update { it.copy(refreshing = true) }
+        val now = System.currentTimeMillis()
+        _state.value.pausedUntilMillis?.let { until ->
+            if (now < until) {
+                _state.update { it.copy(error = pausedMessage(until)) }
+                return@withLock
+            }
+        }
+        _state.update { it.copy(refreshing = true, pausedUntilMillis = null) }
         try {
-            val now = System.currentTimeMillis()
-            val needFull = forceFull || _state.value.lastFullMillis.let { it == null || now - it >= fullEveryMillis }
-            if (needFull) fullRefresh(s) else liveRefresh(s)
+            val st = _state.value
+            val k = slowdown()
+            val listsDue = force || st.lastListsMillis == null || now - st.lastListsMillis >= listsEveryMillis * k
+            val insightsDue = st.lastInsightsMillis == null || now - st.lastInsightsMillis >= insightsEveryMillis * k
+            if (listsDue) refreshLists(s)
+            if (insightsDue) refreshPageInsights(s)
+            refreshLive(s)
+            backoffMinutes = 0
             _state.update { it.copy(error = null) }
         } catch (e: GraphApiException) {
-            _state.update { it.copy(error = explain(e)) }
+            if (e.isRateLimit) {
+                backoffMinutes = (if (backoffMinutes == 0) 15 else backoffMinutes * 2).coerceAtMost(120)
+                val until = now + (e.regainMinutes ?: backoffMinutes) * 60_000L
+                _state.update { it.copy(pausedUntilMillis = until, error = pausedMessage(until)) }
+            } else {
+                _state.update { it.copy(error = explain(e)) }
+            }
         } catch (e: Exception) {
             _state.update { it.copy(error = "Connexion impossible : ${e.message ?: e.javaClass.simpleName}") }
         } finally {
-            _state.update { it.copy(refreshing = false) }
+            c.saveMetricCache()
+            _state.update {
+                it.copy(refreshing = false, quotaPercent = c.graph.lastUsage?.percent, callsThisSession = c.graph.callCount)
+            }
         }
     }
 
-    private suspend fun liveRefresh(s: Settings): Unit = coroutineScope {
-        val page = async { c.repository.pageInfo(s.pageId, s.pageToken) }
-        val recent = _state.value.videos.sortedByDescending { it.createdTimeMillis }.take(liveVideoCount)
-        val fresh = async { c.repository.withInsights(recent, s.pageToken) }
-        val p = page.await()
-        val updated = fresh.await().associateBy { it.id }
-        val videos = _state.value.videos.map { updated[it.id] ?: it }
-        record(p, videos, s)
-    }
-
-    private suspend fun fullRefresh(s: Settings): Unit = coroutineScope {
-        val page = async { c.repository.pageInfo(s.pageId, s.pageToken) }
-        val insights = async { runCatching { c.repository.pageInsights(s.pageId, s.pageToken) } }
-        val videos = async { c.repository.videos(s.pageId, s.pageToken, limit = 40) }
-        val posts = async { runCatching { c.repository.posts(s.pageId, s.pageToken, limit = 50) } }
-        val p = page.await()
-        val v = videos.await()
-        val ins = insights.await()
-        val ps = posts.await()
+    private suspend fun refreshLists(s: Settings) {
+        val videos = c.repository.videos(s.pageId, s.pageToken, limit = 25)
+        val posts = runCatching { c.repository.posts(s.pageId, s.pageToken, limit = 40) }
+            .onFailure { if (it is GraphApiException && (it.isRateLimit || it.isAuthError)) throw it }
+            .getOrNull()
         _state.update {
-            it.copy(
-                insights = ins.getOrNull() ?: it.insights,
-                posts = ps.getOrNull() ?: it.posts,
-                lastFullMillis = System.currentTimeMillis(),
-            )
+            it.copy(videos = videos, posts = posts ?: it.posts, lastListsMillis = System.currentTimeMillis())
         }
-        record(p, v, s)
-        ins.exceptionOrNull()?.let { throw it }
     }
 
-    private suspend fun record(page: PageInfo, videos: List<VideoStats>, s: Settings) {
+    private suspend fun refreshPageInsights(s: Settings) {
+        val ins = try {
+            c.repository.pageInsights(s.pageId, s.pageToken)
+        } catch (e: GraphApiException) {
+            if (e.isRateLimit || e.isAuthError) throw e
+            null // missing permission for insights: keep the rest of the dashboard working
+        }
+        _state.update { it.copy(insights = ins ?: it.insights, lastInsightsMillis = System.currentTimeMillis()) }
+    }
+
+    /** One call: followers + latest posts and videos with their counters; merged into the lists. */
+    private suspend fun refreshLive(s: Settings) {
+        val live = c.repository.liveSnapshot(s.pageId, s.pageToken, postLimit = AppServices.LIVE_ITEMS)
         val now = System.currentTimeMillis()
-        val snap = Snapshot(
-            timeMillis = now,
-            followers = page.followers,
-            fans = page.fans,
-            videoViews = videos.sortedByDescending { it.createdTimeMillis }.take(liveVideoCount).associate { it.id to it.views },
-        )
-        val history = c.snapshots.append(snap)
-        val deltas = LiveTracker.deltas(history, sessionStartMillis = _state.value.sessionStartMillis)
         val st = _state.value
+        val videos = mergeVideos(st.videos, live.videos)
+        val posts = mergePosts(st.posts, live.posts)
+        val history = c.recordSnapshot(live.page, videos, posts, now)
+        val deltas = LiveTracker.deltas(history, sessionStartMillis = st.sessionStartMillis)
         val report = InsightEngine(viralMultiplier = s.viralMultiplier)
-            .analyze(videos, st.posts, st.insights, deltas.videoViewsPerHour, now)
+            .analyze(videos, posts, st.insights, deltas.videoViewsPerHour, now)
         _state.update {
-            it.copy(page = page, videos = videos, history = history, live = deltas, report = report, lastLiveMillis = now)
+            it.copy(page = live.page, videos = videos, posts = posts, history = history, live = deltas, report = report, lastLiveMillis = now)
         }
         report.recommendations.filter { it.priority == Priority.CRITICAL }.forEach { r ->
             if (now - (alerted[r.id] ?: 0L) > 12 * 3_600_000L) {
@@ -199,6 +266,31 @@ class DashboardController(
                 _alerts.tryEmit(r)
             }
         }
+    }
+
+    private fun mergeVideos(old: List<VideoStats>, fresh: List<VideoStats>): List<VideoStats> {
+        val byId = fresh.associateBy { it.id }
+        val merged = old.map { o ->
+            val f = byId[o.id] ?: return@map o
+            // Keep the richer metrics if the live call came back without insights.
+            if (f.metrics.scalars.isEmpty() && f.metrics.objects.isEmpty()) f.copy(metrics = o.metrics, isReel = o.isReel || f.isReel)
+            else f.copy(isReel = o.isReel || f.isReel)
+        }
+        val known = old.map { it.id }.toSet()
+        return (fresh.filter { it.id !in known } + merged).sortedByDescending { it.createdTimeMillis }
+    }
+
+    private fun mergePosts(old: List<PostStats>, fresh: List<PostStats>): List<PostStats> {
+        val byId = fresh.associateBy { it.id }
+        val merged = old.map { o -> byId[o.id]?.let { f -> f.copy(metrics = o.metrics + f.metrics) } ?: o }
+        val known = old.map { it.id }.toSet()
+        return (fresh.filter { it.id !in known } + merged).sortedByDescending { it.createdTimeMillis }
+    }
+
+    private fun pausedMessage(until: Long): String {
+        val t = java.text.SimpleDateFormat("HH:mm", java.util.Locale.FRANCE).format(java.util.Date(until))
+        return "Quota Facebook dépassé : l'app se met en pause et reprend automatiquement vers $t (les données affichées restent celles du dernier relevé). " +
+            "Si l'app tourne aussi sur un autre appareil, elle consomme le même quota."
     }
 
     // ---------- setup ----------
@@ -234,7 +326,7 @@ class DashboardController(
                 DashboardState(settings = it.settings, settingsLoaded = true, managedPages = it.managedPages)
             }
             hooks.setBackgroundAlerts(true)
-            tick(forceFull = true)
+            tick(force = true)
         }
     }
 
@@ -265,7 +357,6 @@ class DashboardController(
 
     private fun explain(e: GraphApiException): String = when {
         e.isAuthError -> "Jeton expiré ou invalide (code ${e.code}). Générez un nouveau jeton dans Réglages."
-        e.isRateLimit -> "Limite d'appels Facebook atteinte. Augmentez l'intervalle de rafraîchissement ; reprise automatique."
         e.code == 10 || e.code == 200 -> "Autorisation manquante : ${e.message}. Ajoutez read_insights et pages_read_engagement au jeton."
         else -> "Erreur Facebook (${e.code}) : ${e.message}"
     }

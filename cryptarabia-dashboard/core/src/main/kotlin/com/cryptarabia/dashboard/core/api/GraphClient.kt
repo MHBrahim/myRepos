@@ -20,11 +20,23 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
 
+/**
+ * Quota usage reported by Facebook in the X-App-Usage, X-Page-Usage and
+ * X-Business-Use-Case-Usage headers (percentages of the hourly allowance).
+ */
+data class ApiUsage(
+    val percent: Int,
+    /** Minutes until access comes back after a block, when Facebook says so. */
+    val regainMinutes: Int?,
+    val atMillis: Long,
+)
+
 class GraphApiException(
     val code: Int,
     val subcode: Int?,
     val httpStatus: Int,
     message: String,
+    val regainMinutes: Int? = null,
 ) : IOException(message) {
     /** 190 = invalid/expired token, 102 = session error. */
     val isAuthError: Boolean get() = code == 190 || code == 102
@@ -44,6 +56,22 @@ class GraphClient(
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
+    /** Latest quota reading; updated on every response. */
+    @Volatile var lastUsage: ApiUsage? = null
+        private set
+
+    /** Number of Graph calls made (a batch counts each sub-request, as Facebook does). */
+    @Volatile var callCount: Long = 0
+        private set
+
+    private fun recordUsage(resp: okhttp3.Response, calls: Int) {
+        callCount += calls
+        val parsed = UsageParser.parse(
+            resp.header("X-App-Usage"), resp.header("X-Page-Usage"), resp.header("X-Business-Use-Case-Usage"),
+        ) ?: return
+        lastUsage = parsed
+    }
+
     suspend fun get(path: String, token: String, params: Map<String, String> = emptyMap()): JsonObject =
         withContext(Dispatchers.IO) {
             val url = "$baseUrl/$apiVersion/${path.trimStart('/')}".toHttpUrl().newBuilder().apply {
@@ -51,6 +79,7 @@ class GraphClient(
                 addQueryParameter("access_token", token)
             }.build()
             http.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
+                recordUsage(resp, 1)
                 val body = resp.body?.string().orEmpty()
                 parseOrThrow(body, resp.code)
             }
@@ -76,6 +105,7 @@ class GraphClient(
                 .build()
             val req = Request.Builder().url("$baseUrl/$apiVersion/").post(form).build()
             http.newCall(req).execute().use { resp ->
+                recordUsage(resp, urls.size)
                 val body = resp.body?.string().orEmpty()
                 val root = runCatching { json.parseToJsonElement(body) }.getOrNull()
                 if (root !is JsonArray) {
@@ -109,12 +139,38 @@ class GraphClient(
             val msg = err?.get("message")?.jsonPrimitive?.contentOrNull ?: "Erreur HTTP $httpCode"
             val code = err?.get("code")?.jsonPrimitive?.intOrNull ?: -1
             val sub = err?.get("error_subcode")?.jsonPrimitive?.intOrNull
-            throw GraphApiException(code, sub, httpCode, msg)
+            throw GraphApiException(code, sub, httpCode, msg, lastUsage?.regainMinutes)
         }
         return obj
     }
 
     companion object {
         const val DEFAULT_VERSION = "v24.0"
+    }
+}
+
+internal object UsageParser {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    fun parse(app: String?, page: String?, buc: String?): ApiUsage? {
+        var max = -1
+        var regain: Int? = null
+        fun scan(o: JsonObject) {
+            listOf("call_count", "total_cputime", "total_time").forEach { k ->
+                (o[k] as? kotlinx.serialization.json.JsonPrimitive)?.intOrNull?.let { if (it > max) max = it }
+            }
+            (o["estimated_time_to_regain_access"] as? kotlinx.serialization.json.JsonPrimitive)?.intOrNull
+                ?.takeIf { it > 0 }?.let { regain = maxOf(regain ?: 0, it) }
+        }
+        listOf(app, page).forEach { h ->
+            if (!h.isNullOrBlank()) (runCatching { json.parseToJsonElement(h) }.getOrNull() as? JsonObject)?.let(::scan)
+        }
+        if (!buc.isNullOrBlank()) {
+            (runCatching { json.parseToJsonElement(buc) }.getOrNull() as? JsonObject)?.values?.forEach { v ->
+                (v as? JsonArray)?.forEach { e -> (e as? JsonObject)?.let(::scan) }
+            }
+        }
+        if (max < 0 && regain == null) return null
+        return ApiUsage(max.coerceAtLeast(0), regain, System.currentTimeMillis())
     }
 }

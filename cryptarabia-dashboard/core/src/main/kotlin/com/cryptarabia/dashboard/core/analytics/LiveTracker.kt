@@ -1,5 +1,6 @@
 package com.cryptarabia.dashboard.core.analytics
 
+import com.cryptarabia.dashboard.core.model.ItemCounts
 import com.cryptarabia.dashboard.core.model.Snapshot
 
 /** Deltas computed from the snapshot history (live counters and recent velocity). */
@@ -44,11 +45,32 @@ object LiveTracker {
         )
     }
 
-    /** Keeps the history bounded: full resolution for 48 h, then one snapshot per hour for 30 days. */
+    /** Time series of one post or video's counters, oldest first. */
+    fun itemSeries(history: List<Snapshot>, id: String): List<Pair<Long, ItemCounts>> =
+        history.sortedBy { it.timeMillis }.mapNotNull { s -> s.items[id]?.let { s.timeMillis to it } }
+
+    /** Counter gains of one item over the last [windowMillis] (null without two readings). */
+    fun itemGain(history: List<Snapshot>, id: String, windowMillis: Long = 60 * 60_000L): ItemCounts? {
+        val series = itemSeries(history, id)
+        if (series.size < 2) return null
+        val (lastT, last) = series.last()
+        val ref = series.firstOrNull { it.first >= lastT - windowMillis && it.first < lastT }?.second ?: series[series.size - 2].second
+        return ItemCounts(
+            views = if (last.views != null && ref.views != null) (last.views - ref.views).coerceAtLeast(0.0) else null,
+            reactions = (last.reactions - ref.reactions).coerceAtLeast(0.0),
+            comments = (last.comments - ref.comments).coerceAtLeast(0.0),
+            shares = (last.shares - ref.shares).coerceAtLeast(0.0),
+        )
+    }
+
+    /** Keeps the history bounded: full resolution for 6 h, one per 10 min up to 48 h, then hourly for 30 days. */
     fun compact(history: List<Snapshot>, nowMillis: Long): List<Snapshot> {
-        val recent = history.filter { nowMillis - it.timeMillis <= 48 * 3_600_000L }
-        val old = history.filter { nowMillis - it.timeMillis in (48 * 3_600_000L + 1)..(30 * 86_400_000L) }
-            .groupBy { it.timeMillis / 3_600_000L }.map { it.value.last() }
-        return (old + recent).sortedBy { it.timeMillis }.takeLast(3000)
+        val h = 3_600_000L
+        val recent = history.filter { nowMillis - it.timeMillis <= 6 * h }
+        val mid = history.filter { nowMillis - it.timeMillis in (6 * h + 1)..(48 * h) }
+            .groupBy { it.timeMillis / (10 * 60_000L) }.map { it.value.last() }
+        val old = history.filter { nowMillis - it.timeMillis in (48 * h + 1)..(30 * 24 * h) }
+            .groupBy { it.timeMillis / h }.map { it.value.last() }
+        return (old + mid + recent).sortedBy { it.timeMillis }.takeLast(3000)
     }
 }

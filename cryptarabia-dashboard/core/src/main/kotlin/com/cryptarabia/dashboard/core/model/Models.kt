@@ -207,6 +207,20 @@ data class PostStats(
         }
 }
 
+/** Counters of one post or video at one moment (for live evolution charts). */
+@Serializable
+data class ItemCounts(
+    val views: Double? = null,
+    val reactions: Double = 0.0,
+    val comments: Double = 0.0,
+    val shares: Double = 0.0,
+) {
+    val interactions: Double get() = reactions + comments + shares
+}
+
+fun VideoStats.counts() = ItemCounts(views.takeIf { it > 0 }, reactions, comments, shares)
+fun PostStats.counts() = ItemCounts(views, reactions.toDouble(), comments.toDouble(), shares.toDouble())
+
 /** A point-in-time reading used for live deltas and velocity. Persisted on device. */
 @Serializable
 data class Snapshot(
@@ -215,4 +229,6 @@ data class Snapshot(
     val fans: Long? = null,
     /** video id -> total views at that time */
     val videoViews: Map<String, Double> = emptyMap(),
+    /** post or video id -> counters at that time */
+    val items: Map<String, ItemCounts> = emptyMap(),
 )

@@ -24,7 +24,6 @@ import com.cryptarabia.dashboard.core.analytics.Fmt
 import com.cryptarabia.dashboard.core.analytics.InsightEngine
 import com.cryptarabia.dashboard.core.analytics.LiveTracker
 import com.cryptarabia.dashboard.core.analytics.Priority
-import com.cryptarabia.dashboard.core.model.Snapshot
 import java.util.concurrent.TimeUnit
 
 /**
@@ -39,14 +38,17 @@ class MonitorWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
         if (!s.isConfigured || !s.notifications) return Result.success()
         app.graph.apiVersion = s.apiVersion
         return try {
-            val page = app.repository.pageInfo(s.pageId, s.pageToken)
-            val videos = app.repository.videos(s.pageId, s.pageToken, limit = 15)
             val before = app.snapshots.all()
-            val history = app.snapshots.append(
-                Snapshot(System.currentTimeMillis(), page.followers, page.fans, videos.associate { it.id to it.views }),
-            )
+            // The app itself just took a reading: don't spend quota twice.
+            if (before.lastOrNull()?.let { System.currentTimeMillis() - it.timeMillis < 10 * 60_000L } == true) return Result.success()
+            // One Graph call: followers + latest posts and videos with their counters.
+            val live = app.repository.liveSnapshot(s.pageId, s.pageToken)
+            val page = live.page
+            val videos = live.videos
+            val history = app.recordSnapshot(page, videos, live.posts, System.currentTimeMillis())
+            app.saveMetricCache()
             val deltas = LiveTracker.deltas(history, windowMillis = 90 * 60_000L)
-            val report = InsightEngine(viralMultiplier = s.viralMultiplier).analyze(videos, emptyList(), null, deltas.videoViewsPerHour)
+            val report = InsightEngine(viralMultiplier = s.viralMultiplier).analyze(videos, live.posts, null, deltas.videoViewsPerHour)
 
             val prefs = applicationContext.getSharedPreferences("notified", Context.MODE_PRIVATE)
             val now = System.currentTimeMillis()
@@ -66,6 +68,9 @@ class MonitorWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
                     notify(MILESTONE_ID, "Cap franchi : ${Fmt.compact((cur / step * step).toDouble())} abonnés 🎉", "La Page ${page.name} compte maintenant $cur abonnés.")
                 }
             }
+            Result.success()
+        } catch (e: com.cryptarabia.dashboard.core.api.GraphApiException) {
+            // Quota exceeded or token problem: wait for the next 15-min slot rather than retrying sooner.
             Result.success()
         } catch (e: Exception) {
             Result.retry()

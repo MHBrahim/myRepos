@@ -59,6 +59,14 @@ internal object Parsers {
         }.sortedBy { it.endTimeMillis }
     }
 
+    /** Several daily series from one /insights response (metric=a,b,c). */
+    fun parseSeriesByName(resp: JsonObject): Map<String, List<MetricPoint>> =
+        resp.dataArray().mapNotNull { m ->
+            val o = m.jsonObject
+            val name = o.str("name") ?: return@mapNotNull null
+            name to parseSeries(JsonObject(mapOf("data" to JsonArray(listOf(o)))))
+        }.toMap()
+
     /** Lifetime metrics (video_insights or post insights): latest value per metric name. */
     fun parseLifetime(resp: JsonObject): RawMetrics {
         val scalars = HashMap<String, Double>()

@@ -36,6 +36,7 @@ import com.cryptarabia.dashboard.DashboardController
 import com.cryptarabia.dashboard.platform.PlatformBackHandler
 import com.cryptarabia.dashboard.ui.screens.AnalysisScreen
 import com.cryptarabia.dashboard.ui.screens.LiveScreen
+import com.cryptarabia.dashboard.ui.screens.PostDetailScreen
 import com.cryptarabia.dashboard.ui.screens.PostsScreen
 import com.cryptarabia.dashboard.ui.screens.SettingsScreen
 import com.cryptarabia.dashboard.ui.screens.VideoDetailScreen
@@ -58,15 +59,18 @@ fun DashboardApp(controller: DashboardController) {
     val state by controller.state.collectAsState()
     var tab by rememberSaveable { mutableStateOf(Tab.LIVE) }
     var videoId by rememberSaveable { mutableStateOf<String?>(null) }
+    var postId by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(state.settings.isConfigured, state.settingsLoaded) {
         if (state.settingsLoaded && !state.settings.isConfigured) tab = Tab.SETTINGS
         else if (state.settings.isConfigured && tab == Tab.SETTINGS && state.page == null) tab = Tab.LIVE
     }
-    PlatformBackHandler(enabled = videoId != null) { videoId = null }
+    PlatformBackHandler(enabled = videoId != null || postId != null) { videoId = null; postId = null }
 
-    val open: (String) -> Unit = { videoId = it }
-    val select: (Tab) -> Unit = { tab = it; videoId = null }
+    val open: (String) -> Unit = { videoId = it; postId = null }
+    val openPost: (String) -> Unit = { postId = it; videoId = null }
+    val select: (Tab) -> Unit = { tab = it; videoId = null; postId = null }
+    val inDetail = videoId != null || postId != null
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 840.dp
@@ -76,7 +80,7 @@ fun DashboardApp(controller: DashboardController) {
             bottomBar = {
                 if (showNav && !wide) NavigationBar {
                     Tab.entries.forEach { t ->
-                        NavigationBarItem(t == tab && videoId == null, { select(t) }, { Icon(t.icon, t.label) }, label = { Text(t.label) })
+                        NavigationBarItem(t == tab && !inDetail, { select(t) }, { Icon(t.icon, t.label) }, label = { Text(t.label) })
                     }
                 }
             },
@@ -84,18 +88,21 @@ fun DashboardApp(controller: DashboardController) {
             Row(Modifier.fillMaxSize().padding(pad)) {
                 if (showNav && wide) NavigationRail(Modifier.fillMaxHeight()) {
                     Tab.entries.forEach { t ->
-                        NavigationRailItem(t == tab && videoId == null, { select(t) }, { Icon(t.icon, t.label) }, label = { Text(t.label) })
+                        NavigationRailItem(t == tab && !inDetail, { select(t) }, { Icon(t.icon, t.label) }, label = { Text(t.label) })
                     }
                 }
                 Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
                     Box(Modifier.widthIn(max = 1000.dp).fillMaxSize()) {
-                        val id = videoId
-                        if (id != null) {
-                            VideoDetailScreen(state, id) { videoId = null }
+                        val vid = videoId
+                        val pid = postId
+                        if (vid != null) {
+                            VideoDetailScreen(state, vid) { videoId = null }
+                        } else if (pid != null) {
+                            PostDetailScreen(state, pid) { postId = null }
                         } else when (tab) {
                             Tab.LIVE -> LiveScreen(state, controller::refreshNow, open, { select(Tab.ANALYSIS) }, controller::dismissError)
                             Tab.VIDEOS -> VideosScreen(state, open)
-                            Tab.POSTS -> PostsScreen(state)
+                            Tab.POSTS -> PostsScreen(state, openPost)
                             Tab.ANALYSIS -> AnalysisScreen(state, open)
                             Tab.SETTINGS -> SettingsScreen(
                                 state, controller::loadPages, controller::selectPage, controller::setManualPage,

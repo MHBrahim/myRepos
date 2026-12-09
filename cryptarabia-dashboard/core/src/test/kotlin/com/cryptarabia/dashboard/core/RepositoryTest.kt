@@ -1,11 +1,13 @@
 package com.cryptarabia.dashboard.core
 
 import com.cryptarabia.dashboard.core.api.FacebookRepository
+import com.cryptarabia.dashboard.core.api.GraphApiException
 import com.cryptarabia.dashboard.core.api.GraphClient
 import com.cryptarabia.dashboard.core.api.MetricCatalog
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
@@ -18,35 +20,65 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
+/** Fake Graph API that counts calls the way Facebook does (each batch sub-request = 1 call). */
 class RepositoryTest {
     private lateinit var server: MockWebServer
-    private val batchCalls = mutableListOf<List<String>>()
+    private val calls = mutableListOf<String>()
+    private var supportsVideoExpansion = true
+    private var rateLimited = false
 
-    private fun invalid() = """{"error":{"message":"(#100) The value must be a valid insights metric","type":"OAuthException","code":100}}"""
-    private fun series(name: String) =
-        """{"data":[{"name":"$name","period":"day","values":[{"value":10,"end_time":"2026-11-29T08:00:00+0000"},{"value":12,"end_time":"2026-11-30T08:00:00+0000"}]}]}"""
+    private val retired = setOf(
+        "page_media_view", "page_total_media_view_unique", "page_daily_follows_unique", "page_daily_unfollows_unique",
+        "page_daily_follows", "page_actions_post_reactions_total", "post_media_view", "post_total_media_view_unique",
+    )
+    private fun err(code: Int, msg: String = "(#$code) error") = """{"error":{"message":"$msg","type":"OAuthException","code":$code}}"""
+    private fun metricData(name: String) =
+        """{"name":"$name","period":"day","values":[{"value":10,"end_time":"2026-11-29T08:00:00+0000"},{"value":12,"end_time":"2026-11-30T08:00:00+0000"}]}"""
+    private val videoInsights = """{"data":[
+        {"name":"total_video_views","period":"lifetime","values":[{"value":1000}]},
+        {"name":"total_video_complete_views","period":"lifetime","values":[{"value":250}]},
+        {"name":"total_video_avg_time_watched","period":"lifetime","values":[{"value":15000}]},
+        {"name":"total_video_retention_graph","period":"lifetime","values":[{"value":{"0":1,"1":0.8,"2":0.6,"3":0.5}}]},
+        {"name":"total_video_stories_by_action_type","period":"lifetime","values":[{"value":{"share":7,"like":40,"comment":3}}]}
+    ]}"""
+    private fun postNode(id: String, withInsights: Boolean) = """{"id":"$id","message":"Post $id","created_time":"2026-11-30T18:00:00+0000",
+        "reactions":{"data":[],"summary":{"total_count":12}},"comments":{"data":[],"summary":{"total_count":3}},"shares":{"count":2}""" +
+        (if (withInsights) ""","insights":{"data":[{"name":"post_impressions","period":"lifetime","values":[{"value":500}]}]}""" else "") + "}"
+    private fun videoNode(id: String, withInsights: Boolean, reel: Boolean) =
+        """{"id":"$id","title":"Vidéo $id","created_time":"2026-11-${if (reel) 30 else 28}T18:00:00+0000","length":45.0""" +
+            (if (reel) ""","permalink_url":"/reel/$id"""" else "") +
+            ""","comments":{"data":[],"summary":{"total_count":5}}""" +
+            (if (withInsights) ""","video_insights":$videoInsights""" else "") + "}"
 
-    /** Fake Graph API: new metric names are "retired" except page_follows; legacy names work. */
-    private fun answer(relative: String): Pair<Int, String> {
-        val metric = Regex("metric=([a-z0-9_,]+)").find(relative)?.groupValues?.get(1)
+    /** Handles one request (GET path or batch relative URL). */
+    private fun answer(url: String): Pair<Int, String> {
+        if (rateLimited) return 400 to err(4, "Application request limit reached")
+        val q = URLDecoder.decode(url, "UTF-8")
+        val metric = Regex("metric=([a-z0-9_,]+)").find(q)?.groupValues?.get(1)
+        val fields = Regex("fields=([^&]+)").find(q)?.groupValues?.get(1).orEmpty()
+        val wantsVideoInsights = fields.contains("video_insights")
         return when {
-            relative.contains("/insights") && metric != null -> when (metric) {
-                "page_media_view", "page_total_media_view_unique", "page_daily_follows_unique", "page_daily_unfollows_unique",
-                "page_daily_follows", "page_actions_post_reactions_total" -> 400 to invalid()
-                else -> 200 to series(metric)
+            q.contains("/insights") && metric != null -> {
+                val names = metric.split(",")
+                if (names.any { it in retired }) 400 to err(100, "(#100) The value must be a valid insights metric")
+                else 200 to names.joinToString(",", """{"data":[""", "]}") { metricData(it) }
             }
-            relative.endsWith("/video_insights") -> 200 to """{"data":[
-                {"name":"total_video_views","period":"lifetime","values":[{"value":1000}]},
-                {"name":"total_video_complete_views","period":"lifetime","values":[{"value":250}]},
-                {"name":"total_video_avg_time_watched","period":"lifetime","values":[{"value":15000}]},
-                {"name":"total_video_retention_graph","period":"lifetime","values":[{"value":{"0":1,"1":0.8,"2":0.6,"3":0.5}}]},
-                {"name":"total_video_stories_by_action_type","period":"lifetime","values":[{"value":{"share":7,"like":40,"comment":3}}]}
-            ]}"""
-            else -> 404 to """{"error":{"message":"unknown","code":803}}"""
+            q.contains("/video_insights") -> 200 to videoInsights
+            wantsVideoInsights && !supportsVideoExpansion -> 400 to err(100, "(#100) Unknown field video_insights")
+            q.contains("fields=") && fields.contains("posts.limit") -> 200 to """{"id":"123","name":"Cryptarabia","followers_count":22048,"fan_count":22000,
+                "posts":{"data":[${postNode("p1", fields.contains("insights.metric"))}]},
+                "video_reels":{"data":[${videoNode("r1", wantsVideoInsights, true)}]},
+                "videos":{"data":[${videoNode("v1", wantsVideoInsights, false)},${videoNode("r1", wantsVideoInsights, false)}]}}"""
+            q.contains("/video_reels") -> 200 to """{"data":[${videoNode("r1", wantsVideoInsights, true)}]}"""
+            q.contains("/videos") -> 200 to """{"data":[${videoNode("v1", wantsVideoInsights, false)},${videoNode("r1", wantsVideoInsights, false)}]}"""
+            q.contains("/posts") && fields == "id" -> 200 to """{"data":[{"id":"p1"}]}"""
+            q.contains("/posts") -> 200 to """{"data":[${postNode("p1", fields.contains("insights.metric"))},${postNode("p2", fields.contains("insights.metric"))}]}"""
+            else -> 404 to err(803)
         }
     }
 
@@ -54,25 +86,25 @@ class RepositoryTest {
         server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
-                val path = request.path.orEmpty()
+                val headers = """{"call_count":42,"total_cputime":10,"total_time":12}"""
                 if (request.method == "POST") {
                     val form = request.body.readUtf8().split("&").associate {
                         val (k, v) = it.split("=", limit = 2); k to URLDecoder.decode(v, "UTF-8")
                     }
-                    val reqs = Json.parseToJsonElement(form["batch"]!!) as JsonArray
-                    val urls = reqs.map { it.jsonObject["relative_url"]!!.jsonPrimitive.content }
-                    batchCalls += urls
+                    val urls = (Json.parseToJsonElement(form["batch"]!!) as JsonArray).map { it.jsonObject["relative_url"]!!.jsonPrimitive.content }
+                    calls += urls
+                    if (rateLimited) return MockResponse().setResponseCode(400).setBody(err(4))
                     val body = urls.joinToString(",", "[", "]") { u ->
-                        val (code, b) = answer(u)
-                        """{"code":$code,"body":${kotlinx.serialization.json.JsonPrimitive(b).toString()}}"""
+                        val (code, b) = answer("/$u")
+                        """{"code":$code,"body":${JsonPrimitive(b)}}"""
                     }
-                    return MockResponse().setBody(body)
+                    return MockResponse().setBody(body).addHeader("X-App-Usage", headers)
                 }
-                return when {
-                    path.contains("/video_reels") -> MockResponse().setBody("""{"data":[{"id":"r1","description":"Reel sur les pyramides","created_time":"2026-11-30T18:00:00+0000","length":45.0,"permalink_url":"/reel/r1"}]}""")
-                    path.contains("/videos") -> MockResponse().setBody("""{"data":[{"id":"v1","title":"Le mystère de Baalbek","created_time":"2026-11-28T18:00:00+0000","length":120.0,"comments":{"summary":{"total_count":5}}},{"id":"r1","created_time":"2026-11-30T18:00:00+0000","length":45.0}]}""")
-                    else -> MockResponse().setResponseCode(404).setBody("""{"error":{"message":"x","code":803}}""")
-                }
+                val path = request.path.orEmpty()
+                calls += path
+                val (code, body) = answer(path)
+                return MockResponse().setResponseCode(code).setBody(body).addHeader("X-App-Usage", headers)
+                    .apply { if (rateLimited) addHeader("X-Page-Usage", """{"call_count":100,"estimated_time_to_regain_access":17}""") }
             }
         }
         server.start()
@@ -80,38 +112,84 @@ class RepositoryTest {
 
     @AfterTest fun tearDown() = server.shutdown()
 
-    private fun repo() = FacebookRepository(GraphClient(OkHttpClient(), "v24.0", server.url("").toString().trimEnd('/')))
+    private val client by lazy { GraphClient(OkHttpClient(), "v24.0", server.url("").toString().trimEnd('/')) }
+    private fun repo() = FacebookRepository(client)
 
-    @Test fun `falls back to legacy metric names and caches the choice`() = runTest {
+    @Test fun `page insights probe once then use a single call`() = runTest {
         val r = repo()
         val ins = r.pageInsights("123", "tok", days = 28, nowMillis = 1_764_500_000_000)
         assertEquals("page_impressions", ins[MetricCatalog.VIEWS]!!.apiName)
-        assertEquals("page_follows", ins[MetricCatalog.FOLLOWS_TOTAL]!!.apiName)
         assertEquals("page_fan_adds_unique", ins[MetricCatalog.NEW_FOLLOWS]!!.apiName)
-        assertNull(ins[MetricCatalog.REACTIONS], "metric with no valid candidate is dropped")
+        assertNull(ins[MetricCatalog.REACTIONS])
         assertEquals(22.0, ins[MetricCatalog.VIEWS]!!.total())
-        assertEquals(12.0, ins[MetricCatalog.FOLLOWS_TOTAL]!!.total(), "cumulative = last value")
+        assertEquals(12.0, ins[MetricCatalog.FOLLOWS_TOTAL]!!.total())
 
-        batchCalls.clear()
-        r.pageInsights("123", "tok", days = 28, nowMillis = 1_764_500_000_000)
-        assertEquals(1, batchCalls.size, "second refresh = one batch")
-        assertTrue(batchCalls[0].none { it.contains("page_media_view") }, "retired names not retried")
-        assertTrue(batchCalls[0].none { it.contains("page_actions_post_reactions_total") }, "unavailable metric not retried")
+        calls.clear()
+        val again = r.pageInsights("123", "tok", days = 28, nowMillis = 1_764_500_000_000)
+        assertEquals(1, calls.size, "second refresh = one call: $calls")
+        assertEquals(ins.series.keys, again.series.keys)
+
+        // A restarted app reuses the persisted cache: still one call.
+        calls.clear()
+        FacebookRepository(client, r.metricCache()).pageInsights("123", "tok", days = 28, nowMillis = 1_764_500_000_000)
+        assertEquals(1, calls.size)
     }
 
-    @Test fun `merges videos and reels with insights`() = runTest {
-        val vids = repo().videos("123", "tok")
-        assertEquals(listOf("r1", "v1"), vids.map { it.id })
-        val reel = vids[0]
-        assertTrue(reel.isReel)
-        assertEquals("https://www.facebook.com/reel/r1", reel.permalink)
-        val v = vids[1]
+    @Test fun `live snapshot is one call with posts and videos`() = runTest {
+        val r = repo()
+        r.posts("123", "tok") // learns post metric names
+        calls.clear()
+        val live = r.liveSnapshot("123", "tok")
+        assertEquals(1, calls.size)
+        assertEquals(22048L, live.page.followers)
+        assertEquals(listOf("r1", "v1"), live.videos.map { it.id })
+        assertTrue(live.videos[0].isReel)
+        assertEquals(1000.0, live.videos[1].views)
+        val p = live.posts.single()
+        assertEquals(12L, p.reactions); assertEquals(3L, p.comments); assertEquals(2L, p.shares)
+        assertEquals(500.0, p.views)
+    }
+
+    @Test fun `videos use insight expansion and fall back to batch`() = runTest {
+        val r = repo()
+        val vids = r.videos("123", "tok")
+        assertEquals(2, calls.size, "videos + reels lists only: $calls")
+        val v = vids.first { it.id == "v1" }
         assertEquals(1000.0, v.views)
         assertEquals(0.25, v.completionRate)
         assertEquals(15.0, v.avgWatchSec)
         assertEquals(7.0, v.shares)
-        assertEquals(5.0, v.comments, "comments from summary win over action breakdown")
+        assertEquals(5.0, v.comments)
         assertNotNull(v.retention)
-        assertEquals(4, v.retention!!.size)
+
+        supportsVideoExpansion = false
+        calls.clear()
+        val r2 = repo()
+        val vids2 = r2.videos("123", "tok")
+        assertEquals(1000.0, vids2.first { it.id == "v1" }.views)
+        assertEquals(false, r2.metricCache().videoInsightsExpansion)
+    }
+
+    @Test fun `posts embed insights in one call`() = runTest {
+        val r = repo()
+        r.posts("123", "tok")
+        calls.clear()
+        val posts = r.posts("123", "tok")
+        assertEquals(1, calls.size)
+        assertEquals(listOf(500.0, 500.0), posts.map { it.views })
+        assertEquals(listOf("post_impressions", "post_impressions_unique", "post_clicks").filter { it in r.metricCache().post!! }, r.metricCache().post)
+    }
+
+    @Test fun `rate limit carries quota and regain time`() = runTest {
+        val r = repo()
+        rateLimited = false
+        val ok = runCatching { r.liveSnapshot("123", "tok") }
+        assertTrue(ok.isSuccess)
+        assertEquals(42, client.lastUsage!!.percent)
+        rateLimited = true
+        val e = assertFailsWith<GraphApiException> { r.liveSnapshot("123", "tok") }
+        assertTrue(e.isRateLimit)
+        assertEquals(17, e.regainMinutes)
+        assertEquals(100, client.lastUsage!!.percent)
     }
 }

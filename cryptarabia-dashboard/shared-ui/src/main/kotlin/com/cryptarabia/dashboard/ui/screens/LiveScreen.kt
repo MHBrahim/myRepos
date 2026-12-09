@@ -62,7 +62,7 @@ fun LiveScreen(state: DashboardState, onRefresh: () -> Unit, onOpenVideo: (Strin
         item { Header(state, onRefresh) }
         state.error?.let { err ->
             item {
-                Card(colors = CardDefaults.cardColors(containerColor = viz.critical.copy(alpha = 0.15f))) {
+                Card(colors = CardDefaults.cardColors(containerColor = (if (state.pausedUntilMillis != null) viz.warning else viz.critical).copy(alpha = 0.15f))) {
                     Column(Modifier.padding(12.dp)) {
                         Text(err, style = MaterialTheme.typography.bodySmall)
                         TextButton(onClick = onDismissError) { Text("OK") }
@@ -93,6 +93,13 @@ fun LiveScreen(state: DashboardState, onRefresh: () -> Unit, onOpenVideo: (Strin
         }
 
         item { LiveVideos(state, now, onOpenVideo) }
+
+        val latest = (state.posts.map { Triple(it.id, it.message.ifBlank { it.format.label }, it.createdTimeMillis) } +
+            state.videos.map { Triple(it.id, it.displayTitle, it.createdTimeMillis) })
+            .distinctBy { it.first }.sortedByDescending { it.third }
+            .filter { e -> state.history.lastOrNull()?.items?.containsKey(e.first) == true }
+            .take(3).map { it.first to it.second }
+        if (latest.isNotEmpty()) item { LiveCompareCard(state.history, latest) }
 
         val kpis = state.report?.kpis.orEmpty()
         if (kpis.isNotEmpty()) {
@@ -162,10 +169,15 @@ private fun Header(state: DashboardState, onRefresh: () -> Unit) {
         Column(Modifier.weight(1f)) {
             Text(state.page?.name ?: state.settings.pageName.ifBlank { "Ma Page" }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(8.dp).alpha(if (state.error == null) a else 1f).clip(CircleShape).background(if (state.error == null) viz.good else viz.critical))
+                val ok = state.error == null && state.pausedUntilMillis == null
+                Box(Modifier.size(8.dp).alpha(if (ok) a else 1f).clip(CircleShape).background(if (ok) viz.good else if (state.pausedUntilMillis != null) viz.warning else viz.critical))
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    state.lastLiveMillis?.let { "EN DIRECT · mis à jour à ${fmtClock(it)} · toutes les ${state.settings.refreshSeconds} s" } ?: "Connexion…",
+                    when {
+                        state.pausedUntilMillis != null -> "EN PAUSE (quota Facebook) · dernier relevé ${state.lastLiveMillis?.let { fmtClock(it) } ?: "—"}"
+                        state.lastLiveMillis != null -> "EN DIRECT · mis à jour à ${fmtClock(state.lastLiveMillis)} · toutes les ${state.settings.refreshSeconds} s"
+                        else -> "Connexion…"
+                    } + (state.quotaPercent?.let { " · quota $it %" } ?: ""),
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }

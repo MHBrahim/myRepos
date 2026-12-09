@@ -91,14 +91,14 @@ fun VideosScreen(state: DashboardState, onOpenVideo: (String) -> Unit) {
         }
         LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item { Spacer(Modifier.height(4.dp)) }
-            items(list, key = { it.id }) { v -> VideoRow(v, medianViews, state.live?.videoViewsPerHour?.get(v.id), now) { onOpenVideo(v.id) } }
+            items(list, key = { it.id }) { v -> VideoRow(v, medianViews, state.live?.videoViewsPerHour?.get(v.id), now, state) { onOpenVideo(v.id) } }
             item { Spacer(Modifier.height(16.dp)) }
         }
     }
 }
 
 @Composable
-private fun VideoRow(v: VideoStats, medianViews: Double, liveVph: Double?, now: Long, onClick: () -> Unit) {
+private fun VideoRow(v: VideoStats, medianViews: Double, liveVph: Double?, now: Long, state: DashboardState, onClick: () -> Unit) {
     val viz = LocalViz.current
     Card(Modifier.fillMaxWidth().clickable(onClick = onClick), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
         Row(Modifier.padding(10.dp)) {
@@ -140,6 +140,7 @@ private fun VideoRow(v: VideoStats, medianViews: Double, liveVph: Double?, now: 
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     },
                 )
+                LiveGainLine(state.history, v.id)
             }
         }
     }
@@ -206,6 +207,7 @@ fun VideoDetailScreen(state: DashboardState, videoId: String, onBack: () -> Unit
                     v.totalWatchHours?.let { CompareRow("Temps total regardé", Fmt.compact(it) + " h", Fmt.compact(median { x -> x.totalWatchHours }) + " h") }
                 }
             }
+            item { LiveEvolutionCard(state.history, v.id, state.settings.refreshSeconds) }
             v.retention?.let { curve ->
                 item {
                     SectionCard("Rétention de l'audience", subtitle = "Part des spectateurs encore là à chaque instant · glissez pour lire") {
