@@ -93,6 +93,8 @@ fun LiveScreen(state: DashboardState, onRefresh: () -> Unit, onOpenVideo: (Strin
         }
 
         item { LiveVideos(state, now, onOpenVideo) }
+        val reels = state.videos.filter { it.isReel }.sortedByDescending { it.createdTimeMillis }.take(com.cryptarabia.dashboard.AppServices.LIVE_ITEMS)
+        if (reels.isNotEmpty()) item { ReelsLiveCard(state.history, reels, state.settings.refreshSeconds, onOpenVideo) }
 
         val latest = (state.posts.map { Triple(it.id, it.message.ifBlank { it.format.label }, it.createdTimeMillis) } +
             state.videos.map { Triple(it.id, it.displayTitle, it.createdTimeMillis) })

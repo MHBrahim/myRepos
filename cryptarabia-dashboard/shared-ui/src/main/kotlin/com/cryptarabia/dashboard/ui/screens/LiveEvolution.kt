@@ -1,5 +1,6 @@
 package com.cryptarabia.dashboard.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -24,6 +26,7 @@ import com.cryptarabia.dashboard.core.analytics.Fmt
 import com.cryptarabia.dashboard.core.analytics.LiveTracker
 import com.cryptarabia.dashboard.core.model.ItemCounts
 import com.cryptarabia.dashboard.core.model.Snapshot
+import com.cryptarabia.dashboard.core.model.VideoStats
 import com.cryptarabia.dashboard.ui.charts.ChartSeries
 import com.cryptarabia.dashboard.ui.charts.LineChart
 import com.cryptarabia.dashboard.ui.charts.Sparkline
@@ -128,6 +131,76 @@ fun LiveCompareCard(history: List<Snapshot>, items: List<Pair<String, String>>) 
             Text("Les courbes apparaissent après 2 relevés.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
             LineChart(series, zeroBased = false, formatValue = ::fmtExact, formatX = liveXFormatter(series.flatMap { s -> s.points.map { it.first } }))
+        }
+    }
+}
+
+/** Time windows offered on live charts. */
+private enum class LiveWindow(val label: String, val millis: Long) {
+    H1("1 h", 3_600_000L), H6("6 h", 6 * 3_600_000L), H24("24 h", 24 * 3_600_000L), H48("48 h", 48 * 3_600_000L), ALL("Tout", Long.MAX_VALUE),
+}
+
+/**
+ * One live views curve per reel (each with its own scale), newest reel first.
+ * Tap a reel to open its detail page.
+ */
+@Composable
+fun ReelsLiveCard(history: List<Snapshot>, reels: List<VideoStats>, refreshSeconds: Int, onOpen: (String) -> Unit) {
+    var window by rememberSaveable { mutableStateOf(LiveWindow.H6) }
+    val viz = LocalViz.current
+    val latest = history.maxOfOrNull { it.timeMillis } ?: 0L
+    SectionCard(
+        "Vues en direct par reel",
+        subtitle = "Lectures cumulées à chaque relevé (environ toutes les $refreshSeconds s) · touchez un reel pour le détail",
+    ) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LiveWindow.entries.forEach { w -> FilterChip(window == w, { window = w }, label = { Text(w.label) }) }
+        }
+        Spacer(Modifier.height(4.dp))
+        if (reels.isEmpty()) {
+            Text("Aucun reel trouvé pour l'instant.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            return@SectionCard
+        }
+        reels.forEachIndexed { i, reel ->
+            if (i > 0) HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            val all = LiveTracker.itemSeries(history, reel.id).mapNotNull { (t, c) -> c.views?.let { t to it } }
+            val from = if (window == LiveWindow.ALL) Long.MIN_VALUE else latest - window.millis
+            val pts = all.filter { it.first >= from }
+            val gained = if (pts.size >= 2) (pts.last().second - pts.first().second).coerceAtLeast(0.0) else null
+            val hours = if (pts.size >= 2) (pts.last().first - pts.first().first) / 3_600_000.0 else 0.0
+            Column(Modifier.fillMaxWidth().clickable { onOpen(reel.id) }) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(
+                        reel.title.ifBlank { reel.description }.ifBlank { "Reel du ${fmtDateTime(reel.createdTimeMillis)}" }.take(48),
+                        style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                    )
+                    Text(
+                        fmtExact(all.lastOrNull()?.second ?: reel.views) + " vues",
+                        style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Text(
+                    "Publié ${fmtAgo(reel.createdTimeMillis)}" + (gained?.let { g ->
+                        "  ·  +${fmtExact(g)} sur ${window.label.takeIf { window != LiveWindow.ALL } ?: "la période"}" +
+                            (if (hours >= 0.25) "  ·  ${Fmt.compact(g / hours)}/h" else "")
+                    } ?: ""),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if ((gained ?: 0.0) > 0) viz.good else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(4.dp))
+                if (pts.size >= 2) {
+                    LineChart(
+                        listOf(ChartSeries("Vues", viz.series1, pts)),
+                        height = 90, zeroBased = false, formatValue = ::fmtExact, formatX = liveXFormatter(pts.map { it.first }),
+                    )
+                } else {
+                    Text(
+                        "La courbe apparaît après 2 relevés sur cette période.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         }
     }
 }

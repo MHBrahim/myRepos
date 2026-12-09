@@ -95,7 +95,8 @@ class AppServices(dataDir: File) {
 
     /** Records a live reading (followers + per-item counters) and returns the updated history. */
     suspend fun recordSnapshot(page: PageInfo, videos: List<VideoStats>, posts: List<PostStats>, now: Long): List<Snapshot> {
-        val recentVideos = videos.sortedByDescending { it.createdTimeMillis }.take(LIVE_ITEMS)
+        val sorted = videos.sortedByDescending { it.createdTimeMillis }
+        val recentVideos = (sorted.filter { it.isReel }.take(LIVE_ITEMS) + sorted.take(LIVE_ITEMS)).distinctBy { it.id }
         val recentPosts = posts.sortedByDescending { it.createdTimeMillis }.take(LIVE_ITEMS)
         return snapshots.append(
             Snapshot(
@@ -146,6 +147,7 @@ class DashboardController(
     private var loop: Job? = null
     private val refreshLock = Mutex()
     private var backoffMinutes = 0
+    private var lastReelViewsMillis = 0L
 
     private val listsEveryMillis = 15 * 60_000L
     private val insightsEveryMillis = 60 * 60_000L
@@ -296,7 +298,7 @@ class DashboardController(
         if (s.pageName != live.page.name && live.page.name.isNotBlank()) c.settings.update { it.copy(pageName = live.page.name) }
         val now = System.currentTimeMillis()
         val st = _state.value
-        val videos = mergeVideos(st.videos, live.videos)
+        val videos = withReelViews(s, mergeVideos(st.videos, live.videos), now)
         val posts = mergePosts(st.posts, live.posts)
         val history = c.recordSnapshot(live.page, videos, posts, now)
         val deltas = LiveTracker.deltas(history, sessionStartMillis = st.sessionStartMillis)
@@ -310,6 +312,34 @@ class DashboardController(
                 alerted[r.id] = now
                 _alerts.tryEmit(r)
             }
+        }
+    }
+
+    /**
+     * Fresh view counters for the latest reels, so each reel gets its own live views curve.
+     * 1 extra call per refresh (or one per reel every 5 min if Facebook refuses the single call);
+     * skipped when the quota is high. Errors never break the live refresh.
+     */
+    private suspend fun withReelViews(s: Settings, videos: List<VideoStats>, now: Long): List<VideoStats> {
+        val quota = knownQuota() ?: 0
+        if (quota >= 90) return videos
+        val batchMode = c.repository.metricCache().reelViewsMode == 1
+        val every = (if (batchMode) 5 * 60_000L else s.refreshSeconds.coerceAtLeast(30) * 1000L) * slowdown()
+        if (now - lastReelViewsMillis < every - 5_000L) return videos
+        val reelIds = videos.filter { it.isReel }.sortedByDescending { it.createdTimeMillis }.map { it.id }
+        val fresh = try {
+            c.repository.reelViews(s.pageId, s.pageToken, reelIds, limit = AppServices.LIVE_ITEMS)
+        } catch (e: GraphApiException) {
+            if (e.isAuthError || e.isRateLimit) throw e
+            return videos
+        } catch (e: Exception) {
+            return videos
+        }
+        lastReelViewsMillis = now
+        if (fresh.isEmpty()) return videos
+        return videos.map { v ->
+            val m = fresh[v.id] ?: return@map v
+            v.copy(isReel = true, metrics = v.metrics.copy(scalars = v.metrics.scalars + m.scalars))
         }
     }
 

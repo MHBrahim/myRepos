@@ -81,8 +81,10 @@ data class VideoStats(
     val displayTitle: String
         get() = title.ifBlank { description.lineSequence().firstOrNull { it.isNotBlank() }?.take(90) ?: "(sans titre)" }
 
+    /** Reels: Meta's reel plays (the counter refreshed live); other videos: 3-second views. */
     val views: Double
-        get() = metrics.first("total_video_views", "fb_reels_total_plays", "blue_reels_play_count", "post_video_views") ?: 0.0
+        get() = (if (isReel) metrics.first("fb_reels_total_plays", "blue_reels_play_count", "total_video_views", "post_video_views")
+        else metrics.first("total_video_views", "fb_reels_total_plays", "blue_reels_play_count", "post_video_views")) ?: 0.0
 
     val uniqueViews: Double?
         get() = metrics.first("total_video_views_unique", "post_impressions_unique")

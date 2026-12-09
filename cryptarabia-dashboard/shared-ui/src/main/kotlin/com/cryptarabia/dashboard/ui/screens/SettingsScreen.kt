@@ -87,7 +87,7 @@ fun SettingsScreen(
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp),
             )
             Text(
-                "Chaque relevé en direct = 1 appel (abonnés + 10 derniers posts + 3 dernières vidéos). Listes complètes toutes les 15 min et statistiques de la Page toutes les heures, seulement si le quota est sous 50 %. " +
+                "Chaque relevé en direct = 1 appel (abonnés + 10 derniers posts + 3 dernières vidéos) + 1 appel pour les vues des 10 derniers reels (suspendu au-dessus de 90 % de quota). Listes complètes toutes les 15 min et statistiques de la Page toutes les heures, seulement si le quota est sous 50 %. " +
                     "Au-dessus de 50 % de quota les intervalles doublent, au-dessus de 75 % ils sont multipliés par 4. " +
                     "L'app ouverte sur le téléphone ET sur le PC consomme le même quota.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp),

@@ -34,6 +34,8 @@ data class MetricCache(
     val liveVariant: Int? = null,
     /** When [liveVariant] was found; richer variants are retried after a few hours (code 1 errors are often temporary). */
     val liveVariantAtMillis: Long? = null,
+    /** How reel views are read live: 0 = one call on video_reels with insights, 1 = one batched sub-request per reel. */
+    val reelViewsMode: Int? = null,
 )
 
 /** Result of the one-call live refresh. */
@@ -115,6 +117,10 @@ class FacebookRepository(private val client: GraphClient, initial: MetricCache =
     private val postFields = "id,message,created_time,permalink_url,full_picture,status_type,shares," +
         "reactions.summary(total_count).limit(0),comments.summary(total_count).limit(0),attachments{media_type,type}"
 
+    private companion object {
+        const val REEL_VIEW_METRICS = "fb_reels_total_plays,blue_reels_play_count"
+    }
+
     private val postFieldsLight = "id,message,created_time,permalink_url,full_picture," +
         "reactions.summary(total_count).limit(0),comments.summary(total_count).limit(0)"
 
@@ -165,6 +171,39 @@ class FacebookRepository(private val client: GraphClient, initial: MetricCache =
             }
         }
         throw last ?: IllegalStateException("live query failed")
+    }
+
+    /**
+     * Live view counters of the latest reels, kept light so it can run on every refresh.
+     * Mode 0 = a single call (video_reels with only the play metrics); if Facebook refuses it,
+     * mode 1 = one batched sub-request per known reel (costs [limit] calls, so call it less often).
+     */
+    suspend fun reelViews(pageId: String, token: String, knownReelIds: List<String>, limit: Int = 8): Map<String, RawMetrics> {
+        ensureVersion()
+        if (cache.reelViewsMode != 1) {
+            try {
+                val resp = client.get(
+                    "$pageId/video_reels", token,
+                    mapOf("fields" to "id,video_insights.metric($REEL_VIEW_METRICS)", "limit" to "$limit"),
+                )
+                cache = cache.copy(reelViewsMode = 0)
+                return resp.dataArray().map { it.jsonObject }.mapNotNull { o ->
+                    val id = o.str("id") ?: return@mapNotNull null
+                    val m = (o["video_insights"] as? JsonObject)?.let { Parsers.parseLifetime(it) } ?: return@mapNotNull null
+                    if (m.scalars.isEmpty()) null else id to m
+                }.toMap()
+            } catch (e: GraphApiException) {
+                if (e.isAuthError || e.isRateLimit) throw e
+                cache = cache.copy(reelViewsMode = 1)
+            }
+        }
+        val ids = knownReelIds.take(limit)
+        if (ids.isEmpty()) return emptyMap()
+        val results = client.batch(ids.map { "$it/video_insights?metric=$REEL_VIEW_METRICS" }, token)
+        return ids.mapIndexedNotNull { i, id ->
+            val m = results[i].getOrNull()?.let { Parsers.parseLifetime(it) } ?: return@mapIndexedNotNull null
+            if (m.scalars.isEmpty()) null else id to m
+        }.toMap()
     }
 
     private fun edge(o: JsonObject, name: String): List<JsonObject> =

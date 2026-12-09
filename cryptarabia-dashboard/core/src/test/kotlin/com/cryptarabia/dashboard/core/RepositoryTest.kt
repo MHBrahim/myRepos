@@ -29,6 +29,7 @@ import kotlin.test.assertTrue
 class RepositoryTest {
     private lateinit var server: MockWebServer
     private var heavyFails = false
+    private var reelExpansionFails = false
     private val calls = mutableListOf<String>()
     private var supportsVideoExpansion = true
     private var rateLimited = false
@@ -74,6 +75,11 @@ class RepositoryTest {
                 if (names.any { it in retired }) 400 to err(100, "(#100) The value must be a valid insights metric")
                 else 200 to names.joinToString(",", """{"data":[""", "]}") { metricData(it) }
             }
+            q.contains("/video_reels") && fields.startsWith("id,video_insights.metric") ->
+                if (reelExpansionFails) 500 to err(1, "An unknown error has occurred.")
+                else 200 to """{"data":[{"id":"r1","video_insights":{"data":[{"name":"fb_reels_total_plays","period":"lifetime","values":[{"value":1500}]}]}}]}"""
+            q.contains("/video_insights") && q.contains("metric=fb_reels_total_plays") ->
+                200 to """{"data":[{"name":"fb_reels_total_plays","period":"lifetime","values":[{"value":1600}]}]}"""
             q.contains("/video_insights") -> 200 to videoInsights
             wantsVideoInsights && !supportsVideoExpansion -> 400 to err(100, "(#100) Unknown field video_insights")
             q.contains("fields=") && fields.contains("posts.limit") -> 200 to """{"id":"123","name":"Cryptarabia","followers_count":22048,"fan_count":22000,
@@ -218,5 +224,16 @@ class RepositoryTest {
         calls.clear()
         r.liveSnapshot("123", "tok")
         assertEquals(1, calls.size)
+    }
+
+    @Test fun `reel views in one call, batch fallback per reel`() = runTest {
+        val r = repo()
+        calls.clear()
+        assertEquals(1500.0, r.reelViews("123", "tok", listOf("r1"))["r1"]?.scalars?.get("fb_reels_total_plays"))
+        assertEquals(1, calls.size)
+        reelExpansionFails = true
+        val r2 = repo()
+        assertEquals(1600.0, r2.reelViews("123", "tok", listOf("r1", "r2"))["r1"]?.scalars?.get("fb_reels_total_plays"))
+        assertEquals(1, r2.metricCache().reelViewsMode)
     }
 }
